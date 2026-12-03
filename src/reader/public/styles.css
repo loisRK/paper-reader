@@ -88,6 +88,9 @@ body.paper-mode #app { max-width: none; padding: 0; }
 .btn:disabled { opacity: .5; cursor: progress; }
 .btn-quiet { background: transparent; color: var(--text); border-color: var(--line); }
 .btn-quiet:hover { background: var(--accent-soft); border-color: var(--accent); }
+.btn-danger { background: var(--warn-text); border-color: var(--warn-text); color: var(--surface); }
+.btn-danger:hover { background: var(--warn-text); border-color: var(--warn-text); filter: brightness(1.1); }
+.delete-btn:hover { background: var(--warn-bg); border-color: var(--warn-text); color: var(--warn-text); }
 .toggle { background: transparent; color: var(--text); border-color: var(--line); }
 .toggle:hover { background: var(--accent-soft); border-color: var(--accent); }
 .toggle[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }

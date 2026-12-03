@@ -4,10 +4,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  BEGIN, END, MARKER_ERROR, USER_SECTION, buildPaperNote, buildSummaryNote, mergeManaged, paperNoteFileName, summaryNoteFileName,
+  BEGIN, END, MARKER_ERROR, USER_SECTION, buildPaperNote, buildSummaryNote, mergeManaged, noteNames, paperNoteFileName, summaryNoteFileName,
   noteKeywords, researchHeadings, signalOf, PAPER_OWNED_KEYS, SUMMARY_OWNED_KEYS,
 } from '../src/obsidian/note.mjs';
-import { writeNotes, sanitizeFileName, listVaultNotes } from '../src/obsidian/write.mjs';
+import { writeNotes, noteOwners, sanitizeFileName, listVaultNotes } from '../src/obsidian/write.mjs';
 import { validateObsidianSettings, DEFAULT_FOLDER, DEFAULT_SUMMARY_FOLDER } from '../src/obsidian/settings.mjs';
 import { readSettings, writeSettings } from '../src/library/settings.mjs';
 
@@ -71,12 +71,24 @@ test('signalOf maps app colors to the vault stoplight', () => {
   assert.deepEqual(signalOf('#123456'), { callout: 'quote', label: '주석' });
 });
 
-test('file names: @citekey.md and @citekey 요약.md; papers without Zotero use their id', () => {
-  assert.equal(paperNoteFileName(source), '@KimEtAlX2025.md');
-  assert.equal(summaryNoteFileName(source), '@KimEtAlX2025 요약.md');
-  const folder = { ...source, id: 'folder-paper-1', zotero: undefined };
+test('file names: <title>.md and <title> 요약.md; no title → @citekey (Zotero) or id', () => {
+  assert.equal(paperNoteFileName(source), 'A Paper Title.md');
+  assert.equal(summaryNoteFileName(source), 'A Paper Title 요약.md');
+  assert.equal(paperNoteFileName(source, { disambiguate: true }), 'A Paper Title (KimEtAlX2025).md');
+  const untitled = { ...source, meta: {} };
+  assert.equal(paperNoteFileName(untitled), '@KimEtAlX2025.md');
+  assert.equal(summaryNoteFileName(untitled), '@KimEtAlX2025 요약.md');
+  const folder = { ...source, id: 'folder-paper-1', zotero: undefined, meta: {} };
   assert.equal(paperNoteFileName(folder), 'folder-paper-1.md');
   assert.equal(summaryNoteFileName(folder), 'folder-paper-1 요약.md');
+});
+
+test('noteNames: link-safe titles (file-name and link characters dropped, ":" → " - "), legacy names, length cap', () => {
+  const n = noteNames({ id: 'K1', zotero: { itemKey: 'I' }, meta: { title: 'AIOpsLab: A [Holistic] Framework / #1 | 50%%' } });
+  assert.deepEqual(n, { paper: 'AIOpsLab - A Holistic Framework 1 50', summary: 'AIOpsLab - A Holistic Framework 1 50 요약', legacyPaper: '@K1', legacySummary: '@K1 요약' });
+  const long = noteNames({ id: 'x'.repeat(60), meta: { title: 'T '.repeat(200) } }, { disambiguate: true });
+  assert.equal(sanitizeFileName(`${long.summary}.md`), `${long.summary}.md`); // the file name keeps the full link target
+  assert.ok(long.paper.endsWith(` (${'x'.repeat(60)})`));
 });
 
 // ---------- paper note: only what I marked and wrote ----------
@@ -91,14 +103,14 @@ test('paper note: frontmatter and info callout with Zotero link and summary link
     'year: 2025',
     'doi: "10.1/x"',
     'zotero: "zotero://select/library/items/ITEM0001"',
-    'summary: "[[@KimEtAlX2025 요약]]"',
+    'summary: "[[A Paper Title 요약]]"',
     'tags: [paper]',
     '---',
     BEGIN,
     '# A Paper Title',
     '> [!info] 논문 정보',
     '> 저자: Kim A, Lee "B" · 연도: 2025 · DOI: [10.1/x](https://doi.org/10.1/x)',
-    '> 인용: [@KimEtAlX2025] · [Zotero에서 열기](zotero://select/library/items/ITEM0001) · 요약 보기 [[@KimEtAlX2025 요약]]',
+    '> 인용: [@KimEtAlX2025] · [Zotero에서 열기](zotero://select/library/items/ITEM0001) · 요약 보기 [[A Paper Title 요약]]',
     `> 쪽 번호는 PDF 쪽 기준입니다(인쇄된 쪽과 다를 수 있음). 이 칸은 paper-reader에서 보낼 때마다 새로 씁니다(보낸 시각 ${NOW}). 내 글은 맨 아래 "내 생각"에 적으세요.`,
     '',
     '## 하이라이트',
@@ -155,9 +167,9 @@ test('paper note: no summary → "요약 없음" instead of the link; memos stil
 test('paper note: paper without Zotero has no [[@…]] link, citation or Zotero link', () => {
   const src = { ...source, id: 'folder-paper-1', zotero: undefined, meta: { title: 'T' } };
   const md = buildPaperNote({ source: src, digest, notes, citekey: null, now: NOW });
-  assert.ok(md.startsWith('---\ncitekey: "folder-paper-1"\ntitle: "T"\nauthors: []\nsummary: "[[folder-paper-1 요약]]"\ntags: [paper]\n---\n'), md.slice(0, 300));
+  assert.ok(md.startsWith('---\ncitekey: "folder-paper-1"\ntitle: "T"\nauthors: []\nsummary: "[[T 요약]]"\ntags: [paper]\n---\n'), md.slice(0, 300));
   assert.ok(!md.includes('[[@') && !md.includes('[@') && !md.includes('zotero'));
-  assert.ok(md.includes('요약 보기 [[folder-paper-1 요약]]'));
+  assert.ok(md.includes('요약 보기 [[T 요약]]'));
 });
 
 // ---------- summary note: what the AI wrote ----------
@@ -167,14 +179,14 @@ test('summary note: frontmatter, keyword links, paper link, AI notice', () => {
   assert.ok(md.startsWith([
     '---',
     'citekey: "KimEtAlX2025"',
-    'paper: "[[@KimEtAlX2025]]"',
+    'paper: "[[A Paper Title]]"',
     'keywords: ["AIOps", "LLM agent", "fault localization"]',
     'tags: [paper-summary]',
     '---',
     BEGIN,
     '# A Paper Title — 요약',
     '키워드: [[AIOps]] · [[LLM agent]] · [[fault localization]]',
-    '논문 노트: [[@KimEtAlX2025]] · 인용 [@KimEtAlX2025]',
+    '논문 노트: [[A Paper Title]] · 인용 [@KimEtAlX2025]',
     '> [!info] AI가 논문 내용으로 정리한 요약입니다. 연구 연결 메모는 AI가 쓴 연결점이며 논문 내용이 아닙니다. 쪽 번호는 PDF 쪽 기준.',
     `> 이 칸은 paper-reader에서 보낼 때마다 새로 씁니다(보낸 시각 ${NOW}).`,
     '',
@@ -233,8 +245,8 @@ test('summary note: connections absent vs present (missing heading flagged)', ()
 test('summary note: paper without Zotero links the paper note by id, no citations', () => {
   const src = { ...source, id: 'folder-paper-1', zotero: undefined };
   const md = buildSummaryNote({ source: src, digest, connections: null, researchNoteName: null, citekey: null, now: NOW });
-  assert.ok(md.startsWith('---\ncitekey: "folder-paper-1"\npaper: "[[folder-paper-1]]"\n'), md.slice(0, 200));
-  assert.ok(md.includes('\n논문 노트: [[folder-paper-1]]\n'));
+  assert.ok(md.startsWith('---\ncitekey: "folder-paper-1"\npaper: "[[A Paper Title]]"\n'), md.slice(0, 200));
+  assert.ok(md.includes('\n논문 노트: [[A Paper Title]]\n'));
   assert.ok(!md.includes('[[@') && !md.includes('[@'));
   assert.ok(md.includes('- 주장 하나.\n  > "Second sentence." (p.1)\n'));
 });
@@ -355,17 +367,17 @@ test('writeNotes + builders: re-export updates owned keys (summary link, keyword
     return list;
   };
   await writeNotes({ vault, notes: notesFor(null) });
-  const pfile = path.join(vault, 'Papers', '@KimEtAlX2025.md');
+  const pfile = path.join(vault, 'Papers', 'A Paper Title.md');
   assert.ok((await fs.readFile(pfile, 'utf8')).includes('summary: "요약 없음"\n'));
   await fs.writeFile(pfile, (await fs.readFile(pfile, 'utf8')).replace('tags: [paper]\n', 'tags: [paper, todo]\nstatus: reading\nprojects:\n  - 졸업논문\n'));
   await writeNotes({ vault, notes: notesFor(digest) });
   const ptext = await fs.readFile(pfile, 'utf8');
-  assert.ok(ptext.includes('summary: "[[@KimEtAlX2025 요약]]"\ntags: [paper, todo]\nstatus: reading\nprojects:\n  - 졸업논문\n---\n'), ptext.slice(0, 600));
-  const sfile = path.join(vault, 'Summaries', '@KimEtAlX2025 요약.md');
+  assert.ok(ptext.includes('summary: "[[A Paper Title 요약]]"\ntags: [paper, todo]\nstatus: reading\nprojects:\n  - 졸업논문\n---\n'), ptext.slice(0, 600));
+  const sfile = path.join(vault, 'Summaries', 'A Paper Title 요약.md');
   await fs.writeFile(sfile, (await fs.readFile(sfile, 'utf8')).replace('tags: [paper-summary]\n', 'tags: [paper-summary, 검토]\nmine: 1\n'));
   await writeNotes({ vault, notes: notesFor({ ...digest, keywords: ['GPU', 'Kubernetes', 'AIOps'] }) });
   const stext = await fs.readFile(sfile, 'utf8');
-  assert.ok(stext.startsWith('---\ncitekey: "KimEtAlX2025"\npaper: "[[@KimEtAlX2025]]"\nkeywords: ["GPU", "Kubernetes", "AIOps"]\ntags: [paper-summary, 검토]\nmine: 1\n---\n'), stext.slice(0, 300));
+  assert.ok(stext.startsWith('---\ncitekey: "KimEtAlX2025"\npaper: "[[A Paper Title]]"\nkeywords: ["GPU", "Kubernetes", "AIOps"]\ntags: [paper-summary, 검토]\nmine: 1\n---\n'), stext.slice(0, 300));
   assert.ok(stext.includes('키워드: [[GPU]] · [[Kubernetes]] · [[AIOps]]'));
   await fs.rm(root, { recursive: true, force: true });
 });
@@ -514,6 +526,41 @@ test('writeNotes: broken markers in either note → 409 naming that note, neithe
   // a single note (no summary) gets the singular wording
   await assert.rejects(writeNotes({ vault, notes: pair().slice(0, 1) }), (e) => e.status === 409
     && e.message === 'Papers/@x.md의 paper-reader 표시가 깨져 있어 노트를 쓰지 않았습니다. 표시를 고치거나 파일을 옮긴 뒤 다시 보내세요.');
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+test('writeNotes renameFrom: the old @citekey note moves to the title name with the user\'s writing; old file removed', async () => {
+  const { root, vault } = await tmpVault();
+  const fm = (ck) => `---\ncitekey: ${JSON.stringify(ck)}\nmine: 1\n---\n`;
+  await fs.mkdir(path.join(vault, 'Papers'));
+  await fs.writeFile(path.join(vault, 'Papers', '@x.md'), `${fm('x')}${BEGIN}\nOLD\n${END}\n\n## 내 생각\n나의 메모\n`);
+  const note = { folder: 'Papers', fileName: 'Title.md', renameFrom: '@x.md', citekey: 'x', managed: `${fm('x')}${BEGIN}\nNEW\n${END}\n`, ownedKeys: ['citekey'] };
+  assert.deepEqual(await writeNotes({ vault, notes: [note] }), [{ relPath: 'Papers/Title.md', renamed: 'Papers/@x.md' }]);
+  assert.equal(await fs.readFile(path.join(vault, 'Papers', 'Title.md'), 'utf8'), `${fm('x')}${BEGIN}\nNEW\n${END}\n\n## 내 생각\n나의 메모\n`);
+  assert.deepEqual(await fs.readdir(path.join(vault, 'Papers')), ['Title.md']);
+  // the new name exists now: a re-created old file is left alone
+  await fs.writeFile(path.join(vault, 'Papers', '@x.md'), `${fm('x')}${BEGIN}\nOLD\n${END}\n`);
+  assert.deepEqual(await writeNotes({ vault, notes: [note] }), [{ relPath: 'Papers/Title.md' }]);
+  assert.deepEqual((await fs.readdir(path.join(vault, 'Papers'))).sort(), ['@x.md', 'Title.md']);
+  await fs.rm(path.join(vault, 'Papers', 'Title.md'));
+  // another paper's note, or one without the app's markers, is never moved
+  await fs.writeFile(path.join(vault, 'Papers', '@x.md'), `${fm('other')}${BEGIN}\nOLD\n${END}\n`);
+  assert.deepEqual(await writeNotes({ vault, notes: [note] }), [{ relPath: 'Papers/Title.md' }]);
+  assert.equal(await fs.readFile(path.join(vault, 'Papers', '@x.md'), 'utf8'), `${fm('other')}${BEGIN}\nOLD\n${END}\n`);
+  await fs.rm(path.join(vault, 'Papers', 'Title.md'));
+  await fs.writeFile(path.join(vault, 'Papers', '@x.md'), `${fm('x')}내 글만`);
+  await writeNotes({ vault, notes: [note] });
+  assert.equal(await fs.readFile(path.join(vault, 'Papers', '@x.md'), 'utf8'), `${fm('x')}내 글만`);
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+test('noteOwners: frontmatter citekey of each note, null when missing', async () => {
+  const { root, vault } = await tmpVault();
+  await fs.mkdir(path.join(vault, 'Papers'));
+  await fs.writeFile(path.join(vault, 'Papers', 'A.md'), '---\ncitekey: "k1"\n---\nx');
+  await fs.writeFile(path.join(vault, 'Papers', 'B.md'), 'no frontmatter');
+  const notes = ['A.md', 'B.md', 'C.md'].map((fileName) => ({ folder: 'Papers', fileName }));
+  assert.deepEqual(await noteOwners({ vault, notes: [...notes, { folder: 'Nope', fileName: 'A.md' }] }), ['k1', '', null, null]);
   await fs.rm(root, { recursive: true, force: true });
 });
 

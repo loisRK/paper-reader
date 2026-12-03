@@ -851,6 +851,33 @@ test('digest API: 415 guard, 202 start with selected tool, GET job, done replace
   assert.equal((await (await fetch(`${ctx.b}/api/papers/d1`)).json()).digest.takeaway.text, 't');
 });
 
+test('delete paper API: 409 while its job runs, 400 example, 404 unknown; removes only outputDir/<id>', async (t) => {
+  const ctx = await digestServer(t);
+  const del = (id) => fetch(`${ctx.b}/api/papers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  await fs.writeFile(path.join(ctx.out, 'd1', 'notes.json'), JSON.stringify({ highlights: [] }));
+  const ex = await del('ex1');
+  assert.equal(ex.status, 400);
+  assert.equal((await ex.json()).error, '예제 논문은 삭제할 수 없습니다.');
+  assert.equal((await del('nope')).status, 404);
+  assert.equal((await del('a b')).status, 400);
+  // a running digest job blocks the delete until it is cancelled
+  assert.equal((await ctx.jpost('/api/papers/d1/digest')).status, 202);
+  const busy = await del('d1');
+  assert.equal(busy.status, 409);
+  assert.match((await busy.json()).error, /끝나거나 취소한 뒤 삭제하세요/);
+  await ctx.jpost('/api/papers/d1/digest-job/cancel');
+  assert.equal((await ctx.settle('d1')).state, 'cancelled');
+  const ok = await del('d1');
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { deleted: 'd1' });
+  await assert.rejects(fs.access(path.join(ctx.out, 'd1')));
+  const list = (await (await fetch(`${ctx.b}/api/papers`)).json()).papers;
+  assert.ok(!list.some((p) => p.id === 'd1'));
+  assert.ok(list.some((p) => p.id === 'ex1')); // the example stays
+  assert.ok(await fs.readFile(path.join(ctx.root, 'a.pdf'))); // PDFs are never touched
+  assert.equal((await del('d1')).status, 404);
+});
+
 test('digest API: 409 while running, cancel 200, 404 unknown, 400 example, 400 bad id', async (t) => {
   const ctx = await digestServer(t);
   assert.equal((await ctx.jpost('/api/papers/d1/digest')).status, 202);
@@ -1040,6 +1067,41 @@ test('agents API: Claude accounts (aliases) with email and model, chosen account
   assert.equal((await pj({ agent: 'claude', profile: 'claude' })).status, 200);
 });
 
+test('obsidian API: notes sent before titles were used (@citekey.md) move to the title name, keeping my writing', async (t) => {
+  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'pr-obs-mv-')));
+  const dataDir = path.join(tmp, 'data');
+  const out = path.join(tmp, 'out');
+  const vault = path.join(tmp, 'vault');
+  await fs.mkdir(path.join(out, 'z1'), { recursive: true });
+  await fs.mkdir(path.join(vault, 'Papers'), { recursive: true });
+  await fs.mkdir(path.join(vault, 'Summaries'), { recursive: true });
+  await fs.writeFile(path.join(out, 'z1', 'source.json'), JSON.stringify({ ...source, id: 'z1', meta: { ...source.meta, title: 'Agents: A Study' } }));
+  await fs.writeFile(path.join(out, 'z1', 'digest.json'), JSON.stringify(fullDigest({ paperId: 'z1' })));
+  const old = (body) => `---\ncitekey: "z1"\nsummary: "[[@z1 요약]]"\nstatus: reading\n---\n%% begin paper-reader %%\nOLD\n%% end paper-reader %%\n${body}`;
+  await fs.writeFile(path.join(vault, 'Papers', '@z1.md'), old('\n## 내 생각\n\n내 글\n'));
+  await fs.writeFile(path.join(vault, 'Summaries', '@z1 요약.md'), old(''));
+  const s = createServer({ outputDir: out, dataDir, reader: { port: 0 }, zotero: { baseUrl: 'http://127.0.0.1:1' } }, { examplesDir: path.join(tmp, 'none') });
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  t.after(async () => { s.close(); await fs.rm(tmp, { recursive: true, force: true }); });
+  const b = `http://127.0.0.1:${s.address().port}`;
+  const send = (method, p, body) => fetch(b + p, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await send('PUT', '/api/obsidian/settings', { vault })).status, 200);
+  const r = await send('POST', '/api/papers/z1/obsidian', {});
+  assert.deepEqual(await r.json(), {
+    paperNote: 'Papers/Agents - A Study.md', summaryNote: 'Summaries/Agents - A Study 요약.md',
+    renamed: [{ from: 'Papers/@z1.md', to: 'Papers/Agents - A Study.md' }, { from: 'Summaries/@z1 요약.md', to: 'Summaries/Agents - A Study 요약.md' }],
+  });
+  assert.deepEqual(await fs.readdir(path.join(vault, 'Papers')), ['Agents - A Study.md']);
+  assert.deepEqual(await fs.readdir(path.join(vault, 'Summaries')), ['Agents - A Study 요약.md']);
+  const paper = await fs.readFile(path.join(vault, 'Papers', 'Agents - A Study.md'), 'utf8');
+  assert.ok(paper.includes('summary: "[[Agents - A Study 요약]]"') && paper.includes('status: reading') && paper.endsWith('## 내 생각\n\n내 글\n'), paper);
+  assert.ok(!paper.includes('OLD'));
+  const summary = await fs.readFile(path.join(vault, 'Summaries', 'Agents - A Study 요약.md'), 'utf8');
+  assert.ok(summary.includes('paper: "[[Agents - A Study]]"') && summary.includes('논문 노트: [[Agents - A Study]]'), summary);
+  // the next send just updates the title-named notes
+  assert.deepEqual(await (await send('POST', '/api/papers/z1/obsidian', {})).json(), { paperNote: 'Papers/Agents - A Study.md', summaryNote: 'Summaries/Agents - A Study 요약.md' });
+});
+
 // ---- Obsidian companion notes API ----
 test('obsidian API: settings validation, note list, export to the vault (never outside)', async (t) => {
   const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'pr-obs-')));
@@ -1090,19 +1152,19 @@ test('obsidian API: settings validation, note list, export to the vault (never o
   assert.equal((await fetch(`${b}/api/papers/z1/obsidian`)).status, 404);
   const r = await send('POST', '/api/papers/z1/obsidian', {});
   assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), { paperNote: 'Papers/@z1.md', summaryNote: 'Summaries/@z1 요약.md' });
+  assert.deepEqual(await r.json(), { paperNote: 'Papers/T1.md', summaryNote: 'Summaries/T1 요약.md' });
   // paper and summary notes never show up as research-note candidates
   assert.deepEqual(await (await fetch(`${b}/api/obsidian/notes`)).json(), { notes: ['Notes/연구 주제.md'], truncated: false });
-  const pfile = path.join(vault, 'Papers/@z1.md');
-  const file = path.join(vault, 'Summaries/@z1 요약.md');
+  const pfile = path.join(vault, 'Papers/T1.md');
+  const file = path.join(vault, 'Summaries/T1 요약.md');
   const ptext = await fs.readFile(pfile, 'utf8');
-  assert.ok(ptext.includes('summary: "[[@z1 요약]]"'));
+  assert.ok(ptext.includes('summary: "[[T1 요약]]"'));
   assert.ok(ptext.includes('> [!paper-red] 🔴 멈춰서 생각 · p.1\n> b\n>\n> **내 메모:** 중요'));
   assert.ok(ptext.includes('- **q** — 메모'));
   assert.ok(!ptext.includes('AI 연결점') && !ptext.includes('## 카드 요약'));
   assert.ok(ptext.endsWith('## 내 생각\n\n'));
   const text = await fs.readFile(file, 'utf8');
-  assert.ok(text.includes('paper: "[[@z1]]"'));
+  assert.ok(text.includes('paper: "[[T1]]"'));
   assert.ok(text.includes('키워드: [[AIOps]] · [[LLM agent]] · [[benchmark]]'));
   assert.ok(text.includes('AI 연결점 — [[연구 주제#축 A]]'));
   assert.ok(!text.includes('내 메모') && !text.includes('## 내 생각'));
@@ -1132,12 +1194,19 @@ test('obsidian API: settings validation, note list, export to the vault (never o
   assert.ok(!moved.includes('Other#'), moved);
   // broken markers in the summary note → 409 naming it, neither note touched
   const pBefore = await fs.readFile(pfile, 'utf8');
-  await fs.writeFile(file, 'broken');
+  await fs.writeFile(file, '---\ncitekey: "z1"\n---\nbroken');
   const broken = await send('POST', '/api/papers/z1/obsidian', {});
   assert.equal(broken.status, 409);
-  assert.equal((await broken.json()).error, 'Summaries/@z1 요약.md의 paper-reader 표시가 깨져 있어 두 노트 모두 쓰지 않았습니다. 표시를 고치거나 파일을 옮긴 뒤 다시 보내세요.');
-  assert.equal(await fs.readFile(file, 'utf8'), 'broken');
+  assert.equal((await broken.json()).error, 'Summaries/T1 요약.md의 paper-reader 표시가 깨져 있어 두 노트 모두 쓰지 않았습니다. 표시를 고치거나 파일을 옮긴 뒤 다시 보내세요.');
+  assert.equal(await fs.readFile(file, 'utf8'), '---\ncitekey: "z1"\n---\nbroken');
   assert.equal(await fs.readFile(pfile, 'utf8'), pBefore);
+  // a note of that name that is not this paper's (no citekey: e.g. my own note) is never touched: "T1 (z1)" instead
+  await fs.writeFile(file, '내가 쓴 노트');
+  assert.deepEqual(await (await send('POST', '/api/papers/z1/obsidian', {})).json(), { paperNote: 'Papers/T1 (z1).md', summaryNote: 'Summaries/T1 (z1) 요약.md' });
+  assert.equal(await fs.readFile(file, 'utf8'), '내가 쓴 노트');
+  assert.equal(await fs.readFile(pfile, 'utf8'), pBefore);
+  await fs.rm(path.join(vault, 'Papers/T1 (z1).md'));
+  await fs.rm(path.join(vault, 'Summaries/T1 (z1) 요약.md'));
 
   // unreadable notes.json / connections.json → 500, vault file untouched (missing files are fine: see f1 below)
   await fs.writeFile(file, `${text}`);
@@ -1159,15 +1228,17 @@ test('obsidian API: settings validation, note list, export to the vault (never o
   assert.equal((await send('POST', '/api/papers/z1/obsidian', {})).status, 200);
   assert.ok((await fs.readFile(file, 'utf8')).includes('연결 메모를 아직 만들지 않았습니다.'));
 
-  // folder paper without Zotero and without digest → paper note only; example paper
-  assert.deepEqual(await (await send('POST', '/api/papers/f1/obsidian', {})).json(), { paperNote: 'Papers/f1.md', summaryNote: null });
-  const f1 = await fs.readFile(path.join(vault, 'Papers/f1.md'), 'utf8');
-  assert.ok(!f1.includes('[[@') && f1.includes('\n> 요약 없음\n'), f1);
-  await assert.rejects(fs.access(path.join(vault, 'Summaries/f1 요약.md')));
+  // folder paper without Zotero and without digest → paper note only; example paper.
+  // Both have z1's title "T1", whose notes belong to z1 → their notes are named "T1 (<id>)".
+  assert.deepEqual(await (await send('POST', '/api/papers/f1/obsidian', {})).json(), { paperNote: 'Papers/T1 (f1).md', summaryNote: null });
+  const f1 = await fs.readFile(path.join(vault, 'Papers/T1 (f1).md'), 'utf8');
+  assert.ok(!f1.includes('[[@') && f1.includes('\n> 요약 없음\n') && f1.includes('citekey: "f1"'), f1);
+  await assert.rejects(fs.access(path.join(vault, 'Summaries/T1 (f1) 요약.md')));
+  assert.ok((await fs.readFile(pfile, 'utf8')).includes('citekey: "z1"')); // z1's note untouched
   // a custom summary folder is used for the next export
   assert.equal((await send('PUT', '/api/obsidian/settings', { vault, folder: 'Papers', summaryFolder: 'AI/Sum', researchNote: null })).status, 200);
-  assert.deepEqual(await (await send('POST', '/api/papers/e1/obsidian', {})).json(), { paperNote: 'Papers/e1.md', summaryNote: 'AI/Sum/e1 요약.md' });
-  assert.deepEqual(await (await fetch(`${b}/api/obsidian/notes`)).json(), { notes: ['Notes/이동.md', 'Notes/Other.md', 'Summaries/@z1 요약.md'].sort((x, y) => x.localeCompare(y)), truncated: false });
+  assert.deepEqual(await (await send('POST', '/api/papers/e1/obsidian', {})).json(), { paperNote: 'Papers/T1 (e1).md', summaryNote: 'AI/Sum/T1 (e1) 요약.md' });
+  assert.deepEqual(await (await fetch(`${b}/api/obsidian/notes`)).json(), { notes: ['Notes/이동.md', 'Notes/Other.md', 'Summaries/T1 요약.md'].sort((x, y) => x.localeCompare(y)), truncated: false });
   assert.equal((await send('POST', '/api/papers/nope/obsidian', {})).status, 404);
 
   // vault gone → 400 without leaking the absolute path; other settings kept

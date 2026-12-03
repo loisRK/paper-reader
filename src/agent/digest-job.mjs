@@ -395,5 +395,8 @@ export function createDigestJobs({ cfg, deps = {} }) {
   /** True while a job of `kind` for this paper is running (not yet done/failed/cancelled). */
   const active = (paperId, kind = 'digest') => Boolean(current && current !== 'starting' && current.kind === kind && current.ids.has(paperId));
 
-  return { start, get: (paperId, kind = 'digest') => snapshot(last[kind]?.get(paperId)), cancel, active, shutdown };
+  /** True while any job may touch this paper: one of its jobs runs, or a job is still starting (paper not known yet). */
+  const busy = (paperId) => current === 'starting' || Boolean(current?.ids?.has(paperId));
+
+  return { start, get: (paperId, kind = 'digest') => snapshot(last[kind]?.get(paperId)), cancel, active, busy, shutdown };
 }

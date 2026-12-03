@@ -46,10 +46,13 @@ export function rowModel(p) {
     tags,
     extract: s.action === 'extract',
     digest: (pdf || p?.state === 'extracted') && !p?.example,
+    deletable: !pdf && !p?.example,
   };
 }
 
-// One table row (+ a hidden note row for failures). ctx: { onExtract, onDigest, onCancel, onDismiss }.
+export const DELETE_WARNING = '이 논문의 요약·추출본·하이라이트·메모·읽기 진행률이 앱에서 지워지며 되돌릴 수 없습니다. Zotero 항목, PDF, Obsidian 노트는 그대로 남습니다.';
+
+// One table row (+ a hidden note row for failures). ctx: { onExtract, onDigest, onCancel, onDismiss, onDelete }.
 // cols: 4 for papers (제목·진행·상태·작업), 3 for folder PDFs (파일·상태·작업).
 // Returns { nodes, update(job) } — update() keeps the cancel button (and its focus) while a job runs.
 function paperRow(p, ctx, cols) {
@@ -92,9 +95,29 @@ function paperRow(p, ctx, cols) {
       b.addEventListener('click', () => ctx.onDigest(p, b));
       btns.push(b);
     }
+    if (m.deletable && ctx.onDelete) {
+      const b = el('button', { type: 'button', class: 'btn btn-quiet btn-small delete-btn', 'aria-label': `${m.title} 삭제`, text: '삭제' });
+      b.addEventListener('click', confirmDelete);
+      btns.push(b);
+    }
     setChildren(actionsBox, btns);
     actionCell.classList.toggle('is-empty', btns.length === 0);
   };
+  // Second step in the row itself (no browser dialog): what goes, then 삭제 / 취소.
+  function confirmDelete() {
+    const yes = el('button', { type: 'button', class: 'btn btn-small btn-danger confirm-delete-btn', text: '삭제' });
+    const no = el('button', { type: 'button', class: 'btn btn-quiet btn-small', text: '취소' });
+    no.addEventListener('click', () => { noteTr.hidden = true; idle(); actionsBox.querySelector('.delete-btn')?.focus(); });
+    yes.addEventListener('click', async () => {
+      yes.disabled = true;
+      no.disabled = true;
+      if (!(await ctx.onDelete(p))) { yes.disabled = false; no.disabled = false; }
+    });
+    setChildren(actionsBox, yes, no);
+    setChildren(noteCell, el('span', { text: DELETE_WARNING }));
+    noteTr.hidden = false;
+    no.focus();
+  }
   const update = (job) => {
     const v = jobView(job);
     if (v?.busy) {
@@ -396,6 +419,20 @@ export function render(container, data, actions) {
       }
     },
     onDismiss(p) { tracker?.untrack(p.id); lastJobs.delete(p.id); },
+    // Resolves true once deleted (the list reloads), false on failure (the row stays in its confirm step).
+    async onDelete(p) {
+      try {
+        await actions.deletePaper(p.id);
+      } catch (err) {
+        actions.toast(err.message);
+        return false;
+      }
+      tracker?.untrack(p.id);
+      lastJobs.delete(p.id);
+      actions.toast(`"${p.title || p.id}"을(를) 삭제했습니다.`);
+      actions.refreshList();
+      return true;
+    },
   };
   const rowFor = (p, onExtract = () => {}, cols = 4) => {
     const row = paperRow(p, { ...digestCtx, onExtract }, cols);

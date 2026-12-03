@@ -82,6 +82,7 @@ const actions = {
   // Folder settings / extract: throw Error(server message); the list view shows it in the toast.
   saveFolders: (folders) => api('/api/library/folders', sendJson('PUT', { folders })),
   extractPaper: (id) => api('/api/library/extract', sendJson('POST', { id })),
+  deletePaper: (id) => api(`/api/papers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   refreshList: () => route(),
   async saveProgress(id, progress) {
     try {

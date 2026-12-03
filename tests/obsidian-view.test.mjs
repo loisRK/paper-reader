@@ -38,6 +38,8 @@ test('exportMessage names the paper note and, when written, the summary note', (
   assert.equal(exportMessage({ paperNote: 'Papers/@k.md', summaryNote: 'Summaries/@k 요약.md' }),
     'Obsidian에 저장했습니다: Papers/@k.md · Summaries/@k 요약.md');
   assert.equal(exportMessage({ paperNote: 'Papers/f1.md', summaryNote: null }), 'Obsidian에 저장했습니다: Papers/f1.md');
+  assert.equal(exportMessage({ paperNote: 'Papers/T.md', summaryNote: null, renamed: [{ from: 'Papers/@k.md', to: 'Papers/T.md' }] }),
+    'Obsidian에 저장했습니다: Papers/T.md (예전 이름 Papers/@k.md에서 옮김)');
 });
 
 test('settingsBody keeps every folder when one field changes; a new vault clears the research note', () => {

@@ -1,5 +1,5 @@
 // Obsidian notes per paper — pure builders, no I/O.
-// Paper note (`@citekey.md`): what I marked and wrote. Summary note (`@citekey 요약.md`): what the AI made.
+// Paper note (`<title>.md`): what I marked and wrote. Summary note (`<title> 요약.md`): what the AI made.
 // The app owns only the block between BEGIN and END; everything else in either file is the user's.
 import { ZOTERO_COLORS } from '../zotero/annotations.mjs';
 
@@ -141,19 +141,39 @@ export function researchHeadings(markdown) {
   return out;
 }
 
-/** Paper note file name: `@<citekey>.md` for Zotero papers, else `<id>.md`. */
-export function paperNoteFileName(source) {
-  return `${paperNoteName(source)}.md`;
+// Characters write.mjs's sanitizeFileName drops, plus `%` (a `%%` would open an Obsidian comment inside a [[link]]).
+const NAME_DROP = /[/\\:*?"<>|#^[\]%\u0000-\u001f\u007f]/g;
+// A summary note's name is the base + " 요약", and write.mjs keeps at most 147 characters before ".md".
+const MAX_BASE = 144;
+function titleName(source, max) {
+  const t = str(source?.meta?.title).normalize('NFC').replace(/\s*:\s*/g, ' - ').replace(NAME_DROP, ' ')
+    .replace(/\s+/g, ' ').trim().replace(/^[.\-\s]+/, '').trim();
+  return [...t].slice(0, max).join('').trim();
+}
+const legacyName = (source) => (source?.zotero?.itemKey ? `@${source.id}` : `${source?.id ?? ''}`);
+
+/**
+ * Note names (file names without .md, also the [[link]] targets): the paper's title, or its id when it has none.
+ * disambiguate: `<title> (<id>)`, for when another paper's note already has the title name.
+ * legacy*: the names used before titles (`@citekey`, or the id for papers not in Zotero) — renamed on the next send.
+ */
+export function noteNames(source, { disambiguate = false } = {}) {
+  const legacy = legacyName(source);
+  const suffix = disambiguate ? ` (${str(source?.id)})` : '';
+  const title = titleName(source, Math.max(20, MAX_BASE - [...suffix].length));
+  const base = title ? `${title}${suffix}` : legacy;
+  return { paper: base, summary: `${base} 요약`, legacyPaper: legacy, legacySummary: `${legacy} 요약` };
 }
 
-/** Summary note file name: `@<citekey> 요약.md` for Zotero papers, else `<id> 요약.md`. */
-export function summaryNoteFileName(source) {
-  return `${summaryNoteName(source)}.md`;
+/** Paper note file name: `<title>.md` (no title → `@<citekey>.md` for Zotero papers, else `<id>.md`). */
+export function paperNoteFileName(source, opts) {
+  return `${noteNames(source, opts).paper}.md`;
 }
 
-// Link targets (file names without .md). Same sanitizing as the file name so the links resolve.
-const paperNoteName = (source) => (source?.zotero?.itemKey ? `@${source.id}` : `${source?.id ?? ''}`);
-const summaryNoteName = (source) => `${paperNoteName(source)} 요약`;
+/** Summary note file name: `<title> 요약.md` (no title → `@<citekey> 요약.md` / `<id> 요약.md`). */
+export function summaryNoteFileName(source, opts) {
+  return `${noteNames(source, opts).summary}.md`;
+}
 
 // Obsidian link targets cannot contain these.
 const linkPart = (s) => inline(s).replace(/[[\]|#^]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -199,8 +219,9 @@ const zoteroLink = (source) => (source?.zotero?.itemKey ? `zotero://select/libra
  * No summary content. Builds frontmatter + the managed block (BEGIN…END), ending with "\n".
  * citekey: the Zotero citekey, or null for a paper not in Zotero (no [@…] citation, no Zotero link).
  * hasSummary: whether a summary note is written next to it (default: a digest exists).
+ * names: note names from noteNames() (the server passes the disambiguated ones when needed).
  */
-export function buildPaperNote({ source, digest, notes, citekey, now, hasSummary = Boolean(digest) }) {
+export function buildPaperNote({ source, digest, notes, citekey, now, hasSummary = Boolean(digest), names = noteNames(source) }) {
   const sentences = sentencesOf(source);
   const id = source?.id ?? '';
   const meta = source?.meta ?? {};
@@ -209,7 +230,7 @@ export function buildPaperNote({ source, digest, notes, citekey, now, hasSummary
   const authors = (Array.isArray(meta.authors) ? meta.authors : []).map(inline).filter(Boolean);
   const year = yearOf(meta);
   const zotero = zoteroLink(source);
-  const summaryLink = hasSummary ? `[[${summaryNoteName(source)}]]` : null;
+  const summaryLink = hasSummary ? `[[${names.summary}]]` : null;
   const at = stamp(now);
   const L = [];
 
@@ -293,12 +314,12 @@ export function buildPaperNote({ source, digest, notes, citekey, now, hasSummary
  * Builds frontmatter + the managed block (BEGIN…END), ending with "\n". Only for a paper with a digest.
  * researchHeadings: current headings of the research note, or null to skip the check.
  */
-export function buildSummaryNote({ source, digest, connections, researchNoteName, citekey, now, researchHeadings: headings = null }) {
+export function buildSummaryNote({ source, digest, connections, researchNoteName, citekey, now, researchHeadings: headings = null, names = noteNames(source) }) {
   const sentences = sentencesOf(source);
   const id = source?.id ?? '';
   const title = titleOf(source);
   const keywords = noteKeywords(digest);
-  const paperLink = `[[${paperNoteName(source)}]]`;
+  const paperLink = `[[${names.paper}]]`;
   const at = stamp(now);
   const cite = (sids) => {
     if (!citekey) return '';

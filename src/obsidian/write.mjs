@@ -3,7 +3,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { mergeManaged } from './note.mjs';
+import { mergeManaged, BEGIN, END } from './note.mjs';
 
 export class ObsidianError extends Error {
   constructor(status, message) {
@@ -108,11 +108,39 @@ async function readExisting(file) {
   }
 }
 
+// The `citekey:` value of a note's frontmatter ('' when it has none). Only the app's own JSON-quoted form is read.
+export function frontmatterCitekey(text) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)\r?(?:\n|$)/.exec(String(text ?? ''));
+  const line = m && /^citekey:[ \t]*(.*?)[ \t]*$/m.exec(m[1]);
+  if (!line) return '';
+  try { const v = JSON.parse(line[1]); return typeof v === 'string' ? v : ''; } catch { return line[1].replace(/^['"]|['"]$/g, ''); }
+}
+const count = (text, s) => text.split(s).length - 1;
+const ownNote = (text, citekey) => count(text, BEGIN) === 1 && count(text, END) === 1 && frontmatterCitekey(text) === citekey;
+
+/**
+ * Who owns the notes `fileNames` (one per folder) in the vault: for each, null when there is no such file,
+ * else its frontmatter citekey ('' when none). Read-only; a missing folder means no file.
+ */
+export async function noteOwners({ vault, notes }) {
+  const realVault = await resolveVault(vault);
+  const out = [];
+  for (const n of notes) {
+    const dir = await vaultDir(realVault, relativeParts(n.folder, '노트 폴더'), { create: false });
+    const text = dir ? await readExisting(path.join(dir, sanitizeFileName(n.fileName))) : null;
+    out.push(text === null ? null : frontmatterCitekey(text));
+  }
+  return out;
+}
+
 /**
  * Creates or updates several notes of one paper together (paper note + summary note):
- * notes = [{ folder, fileName, managed, userSection?, ownedKeys? }] → [{ relPath }].
+ * notes = [{ folder, fileName, managed, userSection?, ownedKeys?, renameFrom?, citekey? }] → [{ relPath, renamed? }].
  * Every note is checked (paths, file slots, markers) before anything is written, so one broken note means
  * none is written — not even a new folder. Only the managed block of an existing file changes.
+ * renameFrom: an older file name of the same note in the same folder. When `fileName` does not exist yet and
+ * that file does, carries the app's markers and has frontmatter `citekey` equal to `citekey`, its text (the
+ * user's writing included) moves to `fileName` and the old file is removed after the new one is in place.
  */
 export async function writeNotes({ vault, notes }) {
   const realVault = await resolveVault(vault);
@@ -120,14 +148,23 @@ export async function writeNotes({ vault, notes }) {
   for (const n of notes) {
     const parts = relativeParts(n.folder, '노트 폴더');
     const name = sanitizeFileName(n.fileName);
+    const oldName = n.renameFrom ? sanitizeFileName(n.renameFrom) : null;
     const dir = await vaultDir(realVault, parts, { create: false });
-    plan.push({ ...n, parts, name, relPath: [...parts, name].join('/'), key: dir ? path.join(dir, name) : path.join(realVault, ...parts, name) });
+    plan.push({
+      ...n, parts, name, oldName: oldName === name ? null : oldName,
+      relPath: [...parts, name].join('/'), key: dir ? path.join(dir, name) : path.join(realVault, ...parts, name),
+    });
   }
   const locked = (i, fn) => (i < plan.length ? serialized(plan[i].key, () => locked(i + 1, fn)) : fn());
   return locked(0, async () => {
     for (const p of plan) {
       const dir = await vaultDir(realVault, p.parts, { create: false });
-      const existing = dir ? await readExisting(path.join(dir, p.name)) : null;
+      let existing = dir ? await readExisting(path.join(dir, p.name)) : null;
+      p.from = null;
+      if (existing === null && dir && p.oldName && typeof p.citekey === 'string') {
+        const old = await readExisting(path.join(dir, p.oldName));
+        if (old !== null && ownNote(old, p.citekey)) { existing = old; p.from = path.join(dir, p.oldName); }
+      }
       const merged = mergeManaged(existing, p.managed, {
         ...(p.userSection === undefined ? {} : { userSection: p.userSection }), ownedKeys: p.ownedKeys ?? [],
       });
@@ -153,7 +190,9 @@ export async function writeNotes({ vault, notes }) {
       if (err instanceof ObsidianError) throw err;
       throw new ObsidianError(500, `노트를 저장하지 못했습니다 (${err.code ?? 'error'}).`);
     }
-    return plan.map((p) => ({ relPath: p.relPath }));
+    // The new files hold the old text now; an old file that cannot be removed only leaves a duplicate.
+    for (const p of plan) if (p.from) await fs.rm(p.from, { force: true }).catch(() => { p.from = null; });
+    return plan.map((p) => ({ relPath: p.relPath, ...(p.from ? { renamed: [...p.parts, p.oldName].join('/') } : {}) }));
   });
 }
 

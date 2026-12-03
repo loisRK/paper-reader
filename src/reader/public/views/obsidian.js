@@ -32,8 +32,9 @@ export function noteOptions(notes) {
   });
 }
 
-// Response of POST /api/papers/:id/obsidian: { paperNote, summaryNote (null without a summary) }.
-export const exportMessage = (r) => `Obsidian에 저장했습니다: ${r?.paperNote ?? ''}${r?.summaryNote ? ` · ${r.summaryNote}` : ''}`;
+// Response of POST /api/papers/:id/obsidian: { paperNote, summaryNote (null without a summary), renamed?: [{ from, to }] }.
+export const exportMessage = (r) => `Obsidian에 저장했습니다: ${r?.paperNote ?? ''}${r?.summaryNote ? ` · ${r.summaryNote}` : ''}`
+  + (r?.renamed?.length ? ` (예전 이름 ${r.renamed.map((x) => x.from).join(', ')}에서 옮김)` : '');
 
 export const DEFAULT_FOLDER = 'Papers';
 export const DEFAULT_SUMMARY_FOLDER = 'Summaries';

@@ -572,7 +572,7 @@ test('rowModel: digest / extracted / pdf rows', () => {
   assert.deepEqual(d, {
     title: 'T', href: '#/paper/a%20b', meta: 'J · 2026', count: '2/8 카드', showBar: true,
     tags: [{ text: '요약 있음', class: 'tag-ok' }, { text: 'Zotero', class: 'tag-zotero', title: 'Zotero 항목과 연결됨' }],
-    extract: false, digest: false,
+    extract: false, digest: false, deletable: true,
   });
   const w = rowModel({ id: 'x', state: 'extracted', cardsTotal: 0 });
   assert.equal(w.title, 'x');
@@ -580,6 +580,7 @@ test('rowModel: digest / extracted / pdf rows', () => {
   assert.equal(w.count, '카드 없음');
   assert.equal(w.digest, true);
   assert.equal(w.extract, false);
+  assert.equal(w.deletable, true);
   assert.deepEqual(w.tags, [{ text: '요약 대기', class: 'tag-wait' }]);
   const p = rowModel({ id: 'f1', title: 'paper.pdf', state: 'pdf', file: 'sub/paper.pdf' });
   assert.equal(p.href, null);
@@ -588,12 +589,14 @@ test('rowModel: digest / extracted / pdf rows', () => {
   assert.equal(p.showBar, false);
   assert.equal(p.extract, true);
   assert.equal(p.digest, true);
+  assert.equal(p.deletable, false); // a folder PDF has nothing in the app to delete
   assert.deepEqual(p.tags, [{ text: 'PDF만 있음', class: 'tag-pdf' }]);
 });
 
-test('rowModel: example papers get the 예제 tag (no Zotero tag) and no digest action', () => {
+test('rowModel: example papers get the 예제 tag (no Zotero tag), no digest action and no delete', () => {
   const e = rowModel({ id: 'ex', title: 'E', state: 'extracted', linked: true, example: true });
   assert.equal(e.digest, false);
+  assert.equal(e.deletable, false);
   assert.deepEqual(e.tags.map((t) => t.text), ['요약 대기', '예제']);
 });
 

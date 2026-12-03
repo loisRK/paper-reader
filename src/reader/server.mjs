@@ -18,9 +18,9 @@ import { createDigestJobs } from '../agent/digest-job.mjs';
 import { readConnectionsFile, editConnectionItem, deleteConnectionItem } from '../agent/connections.mjs';
 import { readNotes } from '../notes/store.mjs';
 import {
-  buildPaperNote, buildSummaryNote, paperNoteFileName, summaryNoteFileName, researchHeadings, PAPER_OWNED_KEYS, SUMMARY_OWNED_KEYS,
+  buildPaperNote, buildSummaryNote, noteNames, researchHeadings, PAPER_OWNED_KEYS, SUMMARY_OWNED_KEYS,
 } from '../obsidian/note.mjs';
-import { writeNotes, listVaultNotes, readVaultNote, resolveVault } from '../obsidian/write.mjs';
+import { writeNotes, noteOwners, listVaultNotes, readVaultNote, resolveVault } from '../obsidian/write.mjs';
 import { validateObsidianSettings, DEFAULT_FOLDER, DEFAULT_SUMMARY_FOLDER } from '../obsidian/settings.mjs';
 import { isSafeName, resolvePaperDir, listPaperBundles, readPaper, writeProgress, listSearches, readSearch } from './store.mjs';
 
@@ -333,20 +333,36 @@ export function createServer(cfg, deps = {}) {
       try { headings = researchHeadings(await readVaultNote(o.vault, noteRel)); } catch { headings = []; }
     }
     const citekey = b.source.zotero?.itemKey ? b.source.id : null;
+    const owner = citekey ?? b.source.id; // the frontmatter `citekey` both notes carry
     const now = new Date();
+    const folder = o.folder || DEFAULT_FOLDER;
+    const summaryFolder = o.summaryFolder || DEFAULT_SUMMARY_FOLDER;
+    // Notes are named after the paper's title. When another paper's notes already use that name (same title),
+    // this paper's notes become `<title> (<id>)`.
+    let names = noteNames(b.source);
+    const taken = async (n) => (await obsidianCall(() => noteOwners({
+      vault: o.vault, notes: [{ folder, fileName: `${n.paper}.md` }, { folder: summaryFolder, fileName: `${n.summary}.md` }],
+    }))).some((c) => c !== null && c !== owner);
+    if (await taken(names)) {
+      names = noteNames(b.source, { disambiguate: true });
+      if (await taken(names)) throw new HttpError(409, `다른 논문의 노트가 이미 "${names.paper}" 이름을 쓰고 있어 보내지 않았습니다.`);
+    }
     // Two notes per paper: what I marked/wrote (paper note) and what the AI made (summary note, only with a digest).
+    // Notes sent before titles were used (`@citekey.md`) move to the new name, the user's writing included.
     const list = [{
-      folder: o.folder || DEFAULT_FOLDER, fileName: paperNoteFileName(b.source), ownedKeys: PAPER_OWNED_KEYS,
-      managed: buildPaperNote({ source: b.source, digest, notes, citekey, now, hasSummary: Boolean(digest) }),
+      folder, fileName: `${names.paper}.md`, renameFrom: `${names.legacyPaper}.md`, citekey: owner, ownedKeys: PAPER_OWNED_KEYS,
+      managed: buildPaperNote({ source: b.source, digest, notes, citekey, now, hasSummary: Boolean(digest), names }),
     }];
     if (digest) {
       list.push({
-        folder: o.summaryFolder || DEFAULT_SUMMARY_FOLDER, fileName: summaryNoteFileName(b.source), userSection: '', ownedKeys: SUMMARY_OWNED_KEYS,
-        managed: buildSummaryNote({ source: b.source, digest, connections, researchNoteName, citekey, now, researchHeadings: headings }),
+        folder: summaryFolder, fileName: `${names.summary}.md`, renameFrom: `${names.legacySummary}.md`, citekey: owner,
+        userSection: '', ownedKeys: SUMMARY_OWNED_KEYS,
+        managed: buildSummaryNote({ source: b.source, digest, connections, researchNoteName, citekey, now, researchHeadings: headings, names }),
       });
     }
     const written = await obsidianCall(() => writeNotes({ vault: o.vault, notes: list }));
-    return { paperNote: written[0].relPath, summaryNote: written[1]?.relPath ?? null };
+    const renamed = written.filter((w) => w.renamed).map((w) => ({ from: w.renamed, to: w.relPath }));
+    return { paperNote: written[0].relPath, summaryNote: written[1]?.relPath ?? null, ...(renamed.length ? { renamed } : {}) };
   }
   const notesRoutes = createNotesRoutes(cfg, { out, opts, fetchImpl, zotero: deps.zotero }, { HttpError, checkName, readBody, sendJson, validated });
 
@@ -493,6 +509,25 @@ export function createServer(cfg, deps = {}) {
         }
       }
       return sendJson(res, 200, { papers: list, folders, ...(hashing ? { hashing } : {}) });
+    }
+
+    // Deletes the app's copy of a paper (outputDir/<id>: summary, extracted text, figures, highlights, memos,
+    // progress). Zotero items, PDFs and Obsidian notes are left alone. Bundled examples cannot be deleted.
+    if (parts[1] === 'papers' && parts.length === 3 && method === 'DELETE') {
+      const id = checkName(parts[2], 'id');
+      if (digestJobs.busy(id)) throw new HttpError(409, '이 논문의 요약이나 연결 메모를 만드는 중입니다. 끝나거나 취소한 뒤 삭제하세요.');
+      const b = await readPaper(out, id, opts);
+      if (!b) throw new HttpError(404, '논문을 찾을 수 없습니다.');
+      if (b.example) throw new HttpError(400, '예제 논문은 삭제할 수 없습니다.');
+      const dir = path.join(out, id);
+      const st = await fs.lstat(dir).catch(() => null);
+      if (!st?.isDirectory()) throw new HttpError(404, '논문을 찾을 수 없습니다.');
+      try {
+        await fs.rm(dir, { recursive: true });
+      } catch (err) {
+        throw new HttpError(500, `논문을 삭제하지 못했습니다 (${err.code ?? 'error'}).`);
+      }
+      return sendJson(res, 200, { deleted: id });
     }
 
     if (parts[1] === 'papers' && parts.length === 3 && method === 'GET') {
