@@ -363,11 +363,11 @@ export function render(container, data, actions) {
     agentPicker(actions),
     obsidianSection(actions),
     el('section', { class: 'side-section', 'aria-labelledby': 'h-searches' },
-      el('h2', { class: 'side-label', id: 'h-searches', text: '검색 결과' }),
+      el('h2', { class: 'side-label', id: 'h-searches', text: '논문 브리핑' }),
       searches.length
         ? el('ul', { class: 'side-links' }, searches.map((name) =>
           el('li', {}, el('a', { href: `#/search/${encodeURIComponent(name)}`, text: name }))))
-        : el('p', { class: 'side-empty', text: '저장된 검색 결과가 없습니다.' }),
+        : el('p', { class: 'side-empty', text: '아직 브리핑이 없습니다. 설정 파일의 briefingDir에 Codex 브리핑 폴더를 지정하세요(docs/codex-briefing.md).' }),
     ),
   );
   const main = el('section', { class: 'home-main', 'aria-labelledby': 'h-papers' },

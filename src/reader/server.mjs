@@ -19,7 +19,7 @@ import {
 } from '../obsidian/note.mjs';
 import { writeNotes, noteOwners, resolveVault } from '../obsidian/write.mjs';
 import { validateObsidianSettings, DEFAULT_FOLDER, DEFAULT_SUMMARY_FOLDER } from '../obsidian/settings.mjs';
-import { isSafeName, resolvePaperDir, listPaperBundles, readPaper, writeProgress, listSearches, readSearch } from './store.mjs';
+import { isSafeName, resolvePaperDir, listPaperBundles, readPaper, writeProgress, listSearches, readSearch, SearchFileError } from './store.mjs';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const MAX_BODY = 1024 * 1024;
@@ -267,6 +267,17 @@ export function createServer(cfg, deps = {}) {
   }
   const notesRoutes = createNotesRoutes(cfg, { out, opts, fetchImpl, zotero: deps.zotero }, { HttpError, checkName, readBody, sendJson });
 
+  // Saved search results (<outputDir>/_search) and, read-only, the Codex briefing folder (cfg.briefingDir).
+  const searchOpts = { briefingDir: typeof cfg.briefingDir === 'string' && cfg.briefingDir ? cfg.briefingDir : null };
+  const searchFile = async (name) => {
+    try {
+      return await readSearch(out, name, searchOpts);
+    } catch (err) {
+      if (err instanceof SearchFileError) throw new HttpError(422, err.message);
+      throw err;
+    }
+  };
+
   async function route(req, res) {
     const port = server.address()?.port;
     if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) {
@@ -455,12 +466,12 @@ export function createServer(cfg, deps = {}) {
     }
 
     if (parts[1] === 'searches' && parts.length === 2 && method === 'GET') {
-      return sendJson(res, 200, await listSearches(out));
+      return sendJson(res, 200, await listSearches(out, searchOpts));
     }
 
     if (parts[1] === 'searches' && parts.length === 3 && method === 'GET') {
       const name = checkName(parts[2], '검색 이름');
-      const data = await readSearch(out, name);
+      const data = await searchFile(name);
       if (!data) throw new HttpError(404, '검색 결과를 찾을 수 없습니다.');
       return sendJson(res, 200, data);
     }
@@ -468,7 +479,7 @@ export function createServer(cfg, deps = {}) {
     if (parts[1] === 'register' && parts.length === 2 && method === 'POST') {
       const body = await readBody(req);
       const name = checkName(body?.search, '검색 이름');
-      const data = await readSearch(out, name);
+      const data = await searchFile(name);
       if (!data) throw new HttpError(404, '검색 결과를 찾을 수 없습니다.');
       const paper = (data.papers ?? []).find((p) => p.n === body.n);
       if (!paper) throw new HttpError(404, `${body.n}번 논문이 이 검색 결과에 없습니다.`);

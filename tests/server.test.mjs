@@ -197,6 +197,55 @@ test('Korean search-results file (no sections, e.g. a briefing) round-trips: lis
   }
 });
 
+test('Codex briefing folder (briefingDir): listed with _search, read normalized, registrable; bad JSON → 422', async () => {
+  const kdir = await fs.mkdtemp(path.join(os.tmpdir(), 'pr-brief-'));
+  const bdir = path.join(kdir, 'codex', 'briefings');
+  await fs.mkdir(bdir, { recursive: true });
+  await fs.mkdir(path.join(kdir, '_search'));
+  await fs.writeFile(path.join(kdir, '_search', '2026-01-01-a.json'), JSON.stringify({ query: 'q', papers: [] }));
+  await fs.copyFile(new URL('./fixtures/codex-briefing.json', import.meta.url), path.join(bdir, '2026-12-05-codex-briefing.json'));
+  await fs.writeFile(path.join(bdir, '2026-12-03-codex-briefing.json'), '{"kind":"codex-bri');
+  await fs.writeFile(path.join(bdir, 'notes.txt'), 'x');
+  const kcalls = [];
+  const ks = createServer({ outputDir: kdir, briefingDir: bdir, reader: { port: 0 }, zotero: { baseUrl: 'http://127.0.0.1:1' } },
+    { fetchImpl: async (url, init) => { kcalls.push(JSON.parse(init.body)); return { status: 201 }; } });
+  await new Promise((res) => ks.listen(0, '127.0.0.1', res));
+  const kbase = `http://127.0.0.1:${ks.address().port}`;
+  try {
+    assert.deepEqual(await (await fetch(`${kbase}/api/searches`)).json(), ['2026-12-05-codex-briefing', '2026-12-03-codex-briefing', '2026-01-01-a']);
+    const b = await (await fetch(`${kbase}/api/searches/2026-12-05-codex-briefing`)).json();
+    assert.equal(b.kind, 'codex-briefing');
+    assert.equal(b.note, '조건을 만족한 저널 논문이 2편뿐이라 2편만 선정했습니다.');
+    assert.equal(b.questions.length, 1);
+    assert.deepEqual(b.papers.map((p) => p.n), [1, 2]); // the untitled paper is skipped
+    assert.equal(b.papers[0].title, 'GPU-aware autoscaling for LLM inference on Kubernetes');
+    assert.equal(b.papers[0].doi, '10.1016/j.future.2026.01.001');
+    assert.equal(b.papers[0].indexing, 'SCIE · Q1');
+    assert.ok(!('extra' in b.papers[0]));
+    assert.equal(b.papers[1].oaPdfUrl, null); // only http(s) URLs
+    const bad = await fetch(`${kbase}/api/searches/2026-12-03-codex-briefing`);
+    assert.equal(bad.status, 422);
+    assert.match((await bad.json()).error, /JSON 형식/);
+    const reg = await fetch(`${kbase}/api/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ search: '2026-12-05-codex-briefing', n: 1 }) });
+    assert.equal(reg.status, 200);
+    const item = kcalls[0].items[0];
+    assert.equal(item.DOI, '10.1016/j.future.2026.01.001');
+    assert.deepEqual(item.attachments, [{ title: 'Full Text PDF', url: 'https://example.org/paper.pdf', mimeType: 'application/pdf' }]);
+    assert.deepEqual(item.creators[1], { firstName: 'Min', lastName: 'Kim', creatorType: 'author' });
+  } finally {
+    ks.close();
+    await fs.rm(kdir, { recursive: true, force: true });
+  }
+  // a missing briefing folder just lists nothing from it
+  const ms = createServer({ outputDir: path.join(os.tmpdir(), 'pr-none-x'), briefingDir: path.join(os.tmpdir(), 'pr-none-y'), reader: { port: 0 }, zotero: { baseUrl: 'http://127.0.0.1:1' } });
+  await new Promise((res) => ms.listen(0, '127.0.0.1', res));
+  try {
+    assert.deepEqual(await (await fetch(`http://127.0.0.1:${ms.address().port}/api/searches`)).json(), []);
+  } finally {
+    ms.close();
+  }
+});
+
 test('server entry point prints a one-line Korean error and exits 1 on bad config', async () => {
   const { execFile } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');

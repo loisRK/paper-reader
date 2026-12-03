@@ -46,6 +46,7 @@ cp paper-reader.config.example.json paper-reader.config.json
 | `outputDir` | `./digests` | 추출·요약 결과가 저장되는 폴더 |
 | `reader.port` | `5173` | 읽기 앱 포트 (`127.0.0.1`에만 열림) |
 | `zotero.authFile` | `./data/zotero-auth.json` | Zotero 쓰기 허용 키 저장 위치 (git에 올라가지 않음) |
+| `briefingDir` | 없음 | Codex 논문 브리핑 JSON 폴더(읽기만 함). 설정하면 왼쪽 "논문 브리핑"에 보입니다. [docs/codex-briefing.md](docs/codex-briefing.md) 참고 |
 
 ## 사용법
 
@@ -82,7 +83,7 @@ cp paper-reader.config.example.json paper-reader.config.json
 ### 직접 실행하는 명령
 
 ```bash
-npm run register -- <검색파일명> 1 3          # <outputDir>/_search/의 검색 결과 파일에서 고른 번호를 Zotero에 등록
+npm run register -- <브리핑파일명> 1 3        # 브리핑(briefingDir) 또는 <outputDir>/_search/ 파일에서 고른 번호를 Zotero에 등록
 npm run extract -- <citekey|itemKey>          # Zotero PDF → <outputDir>/<id>/source.json
 npm run check -- <citekey|itemKey>            # outputDir의 digest.json 검증 (근거 ID·section·그림 페이지)
 npm run reader                                # 읽기 앱: http://127.0.0.1:5173

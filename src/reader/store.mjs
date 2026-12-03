@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { isBriefing, normalizeBriefing } from './briefing.mjs';
 
 // Bundled public examples (CC BY papers). Listed alongside own papers with `example: true`;
 // their reading progress is stored under outputDir so the repository stays untouched.
@@ -98,23 +99,41 @@ export async function writeProgress(outputDir, id, progress) {
   await fs.rename(tmp, file);
 }
 
-export async function listSearches(outputDir) {
-  let names;
+async function jsonNames(dir) {
+  if (!dir) return [];
   try {
-    names = await fs.readdir(path.join(outputDir, '_search'));
+    return (await fs.readdir(dir)).filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5)).filter(isSafeName);
   } catch (err) {
-    if (err.code === 'ENOENT') return [];
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return []; // e.g. the Codex folder does not exist yet
     throw err;
   }
-  return names.filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5)).filter(isSafeName).sort().reverse();
 }
 
-// Returns null when the search file does not exist.
-export async function readSearch(outputDir, name) {
-  try {
-    return await readJsonFile(path.join(outputDir, '_search', `${name}.json`));
-  } catch (err) {
-    if (err.code === 'ENOENT') return null;
-    throw err;
+/**
+ * Names of saved search results (<outputDir>/_search/*.json) and Codex briefings (<briefingDir>/*.json), newest
+ * first (names start with a date). A name in both places is listed once; _search wins when reading.
+ */
+export async function listSearches(outputDir, { briefingDir = null } = {}) {
+  const names = new Set([...(await jsonNames(path.join(outputDir, '_search'))), ...(await jsonNames(briefingDir))]);
+  return [...names].sort().reverse();
+}
+
+export class SearchFileError extends Error {}
+
+// Returns null when the file does not exist. A Codex briefing comes back normalized (see briefing.mjs).
+// An unreadable briefing (e.g. still being written) throws SearchFileError.
+export async function readSearch(outputDir, name, { briefingDir = null } = {}) {
+  for (const dir of [path.join(outputDir, '_search'), briefingDir]) {
+    if (!dir) continue;
+    let raw;
+    try {
+      raw = await readJsonFile(path.join(dir, `${name}.json`));
+    } catch (err) {
+      if (err.code === 'ENOENT') continue;
+      if (err instanceof SyntaxError) throw new SearchFileError('파일의 JSON 형식이 올바르지 않습니다. Codex가 아직 쓰는 중이면 잠시 뒤 다시 여세요.');
+      throw err;
+    }
+    return isBriefing(raw) ? normalizeBriefing(raw) : raw;
   }
+  return null;
 }

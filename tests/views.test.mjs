@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resultItems, resultMeta } from '../src/reader/public/views/search.js';
+import { resultItems, resultMeta, resultDetails, resultTitle } from '../src/reader/public/views/search.js';
 import { takeawayCard, visibleItems, sentenceHtmlId, glossarySegments, cardEvidence, figureLayout, figureSlug, findFigure, figureDomIds, initialSourceTab } from '../src/reader/public/views/paper.js';
 import { nextZoom, pagesToDraw, pdfErrorMessage } from '../src/reader/public/views/pdf-view.js';
 import { progressPercent, tileState, zoteroAddBody, zoteroAddMessage } from '../src/reader/public/views/list.js';
@@ -15,6 +15,15 @@ test('resultItems: papers with a number; files without sections or papers are fi
 test('resultMeta: journal · date, with a fallback for a missing journal', () => {
   assert.equal(resultMeta({ journal: 'J', publicationDate: '2026-11-01' }), 'J · 2026-11-01');
   assert.equal(resultMeta({}), '저널 정보 없음');
+  assert.equal(resultMeta({ journal: 'J', publicationDate: '2026', indexing: 'SCIE · Q1', access: 'OA' }), 'J · 2026 · SCIE · Q1 · OA');
+});
+
+test('resultDetails / resultTitle: briefing paragraphs and page title', () => {
+  assert.deepEqual(resultDetails({ methodsResults: 'M', implications: ' ' }), [{ label: '방법·결과', value: 'M' }]);
+  assert.deepEqual(resultDetails({}), []);
+  assert.equal(resultTitle({ kind: 'codex-briefing', query: 'K8s' }, 'n'), '논문 브리핑: K8s');
+  assert.equal(resultTitle({ query: 'q' }, 'n'), '검색: q');
+  assert.equal(resultTitle({}, 'n'), 'n');
 });
 
 test('visibleItems: 3min은 빈 배열, 10min은 claim만(예전 opinion은 숨김)', () => {

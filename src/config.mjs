@@ -6,6 +6,8 @@ export const DEFAULTS = {
   dataDir: './data',
   zotero: { baseUrl: 'http://127.0.0.1:23119', authFile: './data/zotero-auth.json' },
   reader: { port: 5173 },
+  // Folder the Codex briefing automation writes its JSON files to (read-only for the app); null = none.
+  briefingDir: null,
 };
 
 // Settings that no longer exist; a value left in a user's config is dropped silently.
@@ -50,6 +52,7 @@ export async function loadConfig(configPath = './paper-reader.config.json') {
   config.outputDir = abs(config.outputDir);
   config.dataDir = abs(config.dataDir);
   config.zotero.authFile = abs(config.zotero.authFile);
+  config.briefingDir = typeof config.briefingDir === 'string' && config.briefingDir.trim() ? abs(config.briefingDir.trim()) : null;
   for (const key of REMOVED_KEYS) delete config[key];
   return config;
 }

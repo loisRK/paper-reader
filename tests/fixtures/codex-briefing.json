@@ -1,0 +1,39 @@
+{
+  "kind": "codex-briefing",
+  "version": 1,
+  "createdAt": "2026-12-05T09:05:00+09:00",
+  "query": "Kubernetes·LLM 저널 논문 브리핑",
+  "note": "조건을 만족한 저널 논문이 2편뿐이라 2편만 선정했습니다.",
+  "questions": ["KV cache 인지 라우팅이 멀티테넌트 SaaS의 TTFT SLO 위반률을 얼마나 줄이는가?"],
+  "papers": [
+    {
+      "n": 1,
+      "title": "  GPU-aware   autoscaling for LLM inference on Kubernetes ",
+      "authors": ["Jane Doe", "Min Kim"],
+      "journal": "Future Generation Computer Systems",
+      "publicationDate": "2026-03-01",
+      "doi": "https://doi.org/10.1016/j.future.2026.01.001",
+      "issn": ["0167-739X"],
+      "oaPdfUrl": "https://example.org/paper.pdf",
+      "summaryKo": "쿠버네티스에서 LLM 추론 서버를 GPU 사용률 기준으로 자동 확장하는 방법을 제안한다.",
+      "methodsResults": "KEDA 기반 확장기, TTFT 23% 감소.",
+      "implications": "SLO 기반 확장 정책 설계에 참고할 수 있다.",
+      "topic": "Kubernetes 기반 LLM 추론 최적화",
+      "indexing": "SCIE · Q1",
+      "access": "OA",
+      "extra": "ignored"
+    },
+    {
+      "n": 2,
+      "title": "Fault-tolerant DAG orchestration in the cloud",
+      "authors": [],
+      "journal": "Journal of Systems and Software",
+      "publicationDate": "2025",
+      "doi": "",
+      "oaPdfUrl": "javascript:alert(1)",
+      "summaryKo": "",
+      "access": "구독"
+    },
+    { "n": 3, "title": "" }
+  ]
+}

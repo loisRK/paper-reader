@@ -14,6 +14,7 @@ test('defaults when file missing', async () => {
   assert.equal(c.reader.port, 5173);
   assert.ok(path.isAbsolute(c.outputDir));
   assert.equal(c.dataDir, '/nonexistent/data');
+  assert.equal(c.briefingDir, null);
   assert.equal('researchContextFile' in c, false);
   assert.equal('search' in c, false);
   assert.equal('metrics' in c, false);
@@ -30,8 +31,10 @@ test('merges nested values and resolves relative paths from config dir', async (
     search: { perTrend: 3, excludedIssns: ['1111-1111'] },
     metrics: { mjlCsv: 'mjl.csv' },
     researchContextFile: 'ctx.md',
+    briefingDir: ' ../codex/briefings ',
   }));
   const c = await loadConfig(file);
+  assert.equal(c.briefingDir, path.join(tmp, 'codex', 'briefings'));
   assert.equal(c.zotero.baseUrl, 'http://127.0.0.1:9999');
   assert.equal(c.zotero.authFile, path.join(dir, 'data', 'zotero-auth.json'));
   assert.equal(c.outputDir, path.join(tmp, 'out'));
