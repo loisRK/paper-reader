@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveItem, fileUrlToLocalPath } from '../src/zotero/local.mjs';
+import { resolveItem, fileUrlToLocalPath, itemRef } from '../src/zotero/local.mjs';
 
 const cfg = { zotero: { baseUrl: 'http://127.0.0.1:23119' } };
 const json = (data, status = 200) => ({ status, ok: status < 300, json: async () => data, text: async () => JSON.stringify(data) });
@@ -105,4 +105,15 @@ test('DOI input searches by DOI and matches data.DOI case-insensitively', async 
   assert.match(calls[0], /items\?q=10\.1016%2Fj\.ab\.2025\.1&qmode=everything&format=json/);
   await assert.rejects(resolveItem('10.9/none', cfg, { fetchImpl: fake([['/items?q=', json([doiItem])]]) }),
     { message: "Zotero에서 '10.9/none' 항목을 찾지 못했습니다." });
+});
+
+test('itemRef: trims input and turns a zotero://select link into its item key', () => {
+  assert.equal(itemRef('  kim2025agents '), 'kim2025agents');
+  assert.equal(itemRef('10.1145/123'), '10.1145/123');
+  assert.equal(itemRef('zotero://select/library/items/H9RA4VSE'), 'H9RA4VSE');
+  assert.equal(itemRef('zotero://select/items/1_H9RA4VSE'), 'H9RA4VSE');
+  assert.equal(itemRef('zotero://select/groups/42/items/H9RA4VSE?x=1'), 'H9RA4VSE');
+  // not an item link: passed through as is (resolveItem then reports "not found")
+  assert.equal(itemRef('zotero://select/library/collections/ABCD1234'), 'zotero://select/library/collections/ABCD1234');
+  assert.equal(itemRef(undefined), '');
 });

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../config.mjs';
-import { resolveItem as defaultResolveItem } from '../zotero/local.mjs';
+import { resolveItem as defaultResolveItem, NOT_RUNNING_MESSAGE, NO_PDF_MESSAGE_READ } from '../zotero/local.mjs';
 import { isSafeName } from '../reader/store.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -25,8 +25,13 @@ function defaultRunPython(python, args) {
 
 const saveError = (err) => `추출 결과를 저장하지 못했습니다: ${String(err?.message ?? err).split('\n')[0]}`;
 
-// Message is already user-facing (Korean); callers print it as is.
-class ExtractFailure extends Error {}
+// Message is already user-facing (Korean); callers print it as is. status: HTTP status for the reader app.
+export class ExtractFailure extends Error {
+  constructor(message, status = 500) {
+    super(message);
+    this.status = status;
+  }
+}
 
 async function checkPython(pythonPath) {
   try {
@@ -36,7 +41,15 @@ async function checkPython(pythonPath) {
   }
 }
 
-// Shared by main() and extractFile(): run the Python extractor on pdfPath and save
+// resolveItem's (Korean) errors keep their message; the status says what went wrong.
+function resolveStatus(message) {
+  if (message === NOT_RUNNING_MESSAGE) return 503;
+  if (message === NO_PDF_MESSAGE_READ) return 422;
+  if (message.startsWith('Zotero에서 ')) return 404;
+  return 502;
+}
+
+// Run the Python extractor on pdfPath and save the Python extractor on pdfPath and save
 // <outputDir>/<id>/source.json with { extractorVersion, pymupdfVersion, id, [zotero], meta, ...rest }.
 // meta: `meta` argument (Zotero) if given, else the PDF's own (Python) meta.
 async function extractAndSave({ cfg, id, pdfPath, zotero, meta, pythonPath, runPython, warn }) {
@@ -81,22 +94,41 @@ async function extractAndSave({ cfg, id, pdfPath, zotero, meta, pythonPath, runP
   return { source, outFile };
 }
 
-// Extract a PDF by path, without Zotero. zoteroLink ({ itemKey, attachmentKey, meta? }) is optional.
-// Throws Error with a Korean message on failure.
-export async function extractFile({ cfg, file, id, zoteroLink, pythonPath = DEFAULT_PYTHON, runPython = defaultRunPython, warn = () => {} }) {
-  if (!isSafeName(id)) throw new ExtractFailure(`이 항목 ID(${id})는 폴더 이름으로 쓸 수 없습니다.`);
+const hasBundle = (cfg, id) => fs.access(path.join(cfg.outputDir, id, 'source.json')).then(() => true, () => false);
+
+/**
+ * Resolves a Zotero item (citekey, 8-char item key, DOI or zotero://select link) and extracts its PDF into
+ * <outputDir>/<id>/source.json. Used by `npm run extract` and the reader app's "Zotero에서 추가".
+ * skipExisting: when <id>/source.json already exists, return { id, existing: true } without extracting.
+ * Returns { id, existing: false, source, outFile }. Throws ExtractFailure (Korean message, HTTP status).
+ */
+export async function extractZoteroItem({
+  cfg, key, skipExisting = false, resolveItem = defaultResolveItem, fetchImpl,
+  pythonPath = DEFAULT_PYTHON, runPython = defaultRunPython, warn = () => {},
+}) {
   await checkPython(pythonPath);
-  const { source } = await extractAndSave({
+  let item;
+  try {
+    item = await resolveItem(key, cfg, fetchImpl ? { fetchImpl } : {});
+  } catch (err) {
+    const message = String(err?.message ?? err);
+    throw new ExtractFailure(message, resolveStatus(message));
+  }
+  if (!isSafeName(item.id)) {
+    throw new ExtractFailure(`이 항목 ID(${item.id})는 폴더 이름으로 쓸 수 없습니다. Zotero 항목 key로 다시 실행하세요.`, 400);
+  }
+  if (skipExisting && (await hasBundle(cfg, item.id))) return { id: item.id, existing: true };
+  const { source, outFile } = await extractAndSave({
     cfg,
-    id,
-    pdfPath: file,
-    zotero: zoteroLink ? { itemKey: zoteroLink.itemKey, attachmentKey: zoteroLink.attachmentKey } : undefined,
-    meta: zoteroLink?.meta,
+    id: item.id,
+    pdfPath: item.pdfPath,
+    zotero: { itemKey: item.itemKey, attachmentKey: item.attachmentKey },
+    meta: item.meta,
     pythonPath,
     runPython,
     warn,
   });
-  return { id, source };
+  return { id: item.id, existing: false, source, outFile };
 }
 
 export async function main(argv = process.argv.slice(2), opts = {}) {
@@ -112,6 +144,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     error('사용법: npm run extract -- <citekey|itemKey>');
     return 1;
   }
+  // The venv is checked before the config, so a fresh checkout gets the install hint first.
   try {
     await checkPython(pythonPath);
   } catch (err) {
@@ -128,41 +161,20 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
     }
   }
 
-  let item;
-  try {
-    item = await resolveItem(idOrKey, cfg, opts);
-  } catch (err) {
-    error(err.message);
-    return 1;
-  }
-  if (!isSafeName(item.id)) {
-    error(`이 항목 ID(${item.id})는 폴더 이름으로 쓸 수 없습니다. Zotero 항목 key로 다시 실행하세요.`);
-    return 1;
-  }
-
   let result;
   try {
-    result = await extractAndSave({
-      cfg,
-      id: item.id,
-      pdfPath: item.pdfPath,
-      zotero: { itemKey: item.itemKey, attachmentKey: item.attachmentKey },
-      meta: item.meta,
-      pythonPath,
-      runPython,
-      warn: error,
-    });
+    result = await extractZoteroItem({ cfg, key: idOrKey, resolveItem: (k, c) => resolveItem(k, c, opts), pythonPath, runPython, warn: error });
   } catch (err) {
     error(err instanceof ExtractFailure ? err.message : saveError(err));
     return 1;
   }
-  const { source, outFile } = result;
+  const { id, source, outFile } = result;
 
   const nImages = (source.figures ?? []).filter((f) => f.image).length;
   const nSentences = Object.keys(source.sentences ?? {}).length;
   log(`저장: ${outFile}`);
   log(`문장 ${nSentences}개 · 페이지 ${(source.pages ?? []).length}쪽 · 그림·표 ${(source.figures ?? []).length}개 (이미지 ${nImages}개)`);
-  log(`이제 AI 도구에게 'prompts/digest.md 규칙으로 ${item.id} 요약을 써줘'라고 요청하세요.`);
+  log(`이제 AI 도구에게 'prompts/digest.md 규칙으로 ${id} 요약을 써줘'라고 요청하세요.`);
   return 0;
 }
 

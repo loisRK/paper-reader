@@ -69,21 +69,6 @@ export function prepareWorkdir({ source, digestRules, previousDigest }) {
   });
 }
 
-/**
- * Connections run: paper.txt, research.md (the research note's text, already read from the vault),
- * digest-core.md, TASK.md and the rules as connections.md (+ the previous attempt's connections.json).
- */
-export function prepareConnectionsWorkdir({ source, rules, researchText, taskText, digestCoreText, previous }) {
-  return freshWorkdir(async (dir) => {
-    await fsp.writeFile(path.join(dir, 'paper.txt'), paperText(source));
-    await fsp.writeFile(path.join(dir, 'research.md'), researchText);
-    await fsp.writeFile(path.join(dir, 'digest-core.md'), digestCoreText);
-    await fsp.copyFile(rules, path.join(dir, 'connections.md'));
-    if (previous) await fsp.copyFile(previous, path.join(dir, 'connections.json'));
-    await fsp.writeFile(path.join(dir, 'TASK.md'), taskText);
-  });
-}
-
 export async function cleanupWorkdir(dir) {
   if (!dir) return;
   await fsp.rm(dir, { recursive: true, force: true });

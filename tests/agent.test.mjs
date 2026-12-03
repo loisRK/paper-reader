@@ -86,23 +86,28 @@ test('buildPrompt: injection guard, retry problem list', async () => {
   assert.match(p2, /- 카드 id 중복: c1/);
 });
 
-test('settings: agent is kept across folder writes and vice versa', async () => {
+test('settings: agent is kept across obsidian writes and vice versa; an old folders key is dropped', async () => {
   const d = await fs.mkdtemp(path.join(os.tmpdir(), 'pr-agent-set-'));
   try {
-    assert.deepEqual(await readSettings(d), { folders: [] });
+    assert.deepEqual(await readSettings(d), {});
     await writeSettings(d, { agent: 'codex' });
-    assert.deepEqual(await readSettings(d), { folders: [], agent: 'codex' });
-    await writeSettings(d, { folders: [d] });
-    assert.deepEqual(await readSettings(d), { folders: [path.resolve(d)], agent: 'codex' });
+    assert.deepEqual(await readSettings(d), { agent: 'codex' });
+    await writeSettings(d, { obsidian: { vault: d, folder: 'Papers' } });
+    assert.equal((await readSettings(d)).agent, 'codex');
     await writeSettings(d, { agent: 'claude' });
-    assert.deepEqual((await readSettings(d)).folders, [path.resolve(d)]);
+    assert.equal((await readSettings(d)).obsidian.vault, d);
     await assert.rejects(writeSettings(d, { agent: 'gpt' }), { status: 400 });
+    // settings from before the paper-folder feature was removed: `folders` is ignored, then dropped on the next write
+    await fs.writeFile(path.join(d, 'settings.json'), JSON.stringify({ folders: ['/x'], agent: 'codex' }));
+    assert.deepEqual(await readSettings(d), { agent: 'codex' });
+    await writeSettings(d, { agent: 'claude' });
+    assert.ok(!('folders' in JSON.parse(await fs.readFile(path.join(d, 'settings.json'), 'utf8'))));
     // a saved Gemini choice (tool removed) is dropped on read; the app then falls back to the first available tool
-    await fs.writeFile(path.join(d, 'settings.json'), JSON.stringify({ folders: [], agent: 'gemini' }));
-    assert.deepEqual(await readSettings(d), { folders: [] });
+    await fs.writeFile(path.join(d, 'settings.json'), JSON.stringify({ agent: 'gemini' }));
+    assert.deepEqual(await readSettings(d), {});
     await assert.rejects(writeSettings(d, { agent: 'gemini' }), { status: 400 });
-    await fs.writeFile(path.join(d, 'settings.json'), JSON.stringify({ folders: [], agent: 'zzz' }));
-    assert.deepEqual(await readSettings(d), { folders: [] });
+    await fs.writeFile(path.join(d, 'settings.json'), JSON.stringify({ agent: 'zzz' }));
+    assert.deepEqual(await readSettings(d), {});
   } finally { await fs.rm(d, { recursive: true, force: true }); }
 });
 

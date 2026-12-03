@@ -197,51 +197,45 @@ test('exit 0 with stderr prints it as warnings and counts figure images', async 
   assert.match(logs.join('\n'), /그림·표 1개 \(이미지 1개\)/);
 });
 
-// ---- extractFile (folder PDF, no Zotero) ----
-import { extractFile } from '../src/digest/extract-cli.mjs';
+// ---- extractZoteroItem (shared by the CLI and the reader app's "Zotero에서 추가") ----
+import { extractZoteroItem, ExtractFailure } from '../src/digest/extract-cli.mjs';
+import { NOT_RUNNING_MESSAGE, NO_PDF_MESSAGE_READ } from '../src/zotero/local.mjs';
 
-const pyMeta = { title: 'PDF Title', authors: ['Kim A'], date: '2024-03-15', doi: '10.1/pdf', journal: '' };
-const pyExtracted = { ...extracted, pdf: { path: '/papers/한글 논문.pdf', md5: 'abc' }, meta: pyMeta };
+const writePython = (calls = []) => async (python, args) => {
+  calls.push({ python, args });
+  await fs.writeFile(args[2], JSON.stringify(extracted));
+  return { code: 0, stderr: '' };
+};
 
-function filePython(calls = []) {
-  return async (python, args) => {
-    calls.push({ python, args });
-    await fs.writeFile(args[2], JSON.stringify(pyExtracted));
-    return { code: 0, stderr: '' };
-  };
-}
-
-test('extractFile saves source.json with Python meta and no zotero', async () => {
+test('extractZoteroItem: extracts a new item; skipExisting returns { existing: true } without running Python', async () => {
   const { dir, opts } = await setup();
   const calls = [];
-  const res = await extractFile({ cfg: opts.cfg, file: '/papers/한글 논문.pdf', id: 'paper-1a2b3c4d', pythonPath: opts.pythonPath, runPython: filePython(calls) });
-  assert.equal(res.id, 'paper-1a2b3c4d');
-  assert.equal(calls[0].args[1], '/papers/한글 논문.pdf');
-  assert.equal(calls[0].args[4], path.join(dir, 'out', 'paper-1a2b3c4d', 'figures'));
-  const saved = JSON.parse(await fs.readFile(path.join(dir, 'out', 'paper-1a2b3c4d', 'source.json'), 'utf8'));
-  assert.deepEqual(saved, res.source);
-  assert.equal(saved.id, 'paper-1a2b3c4d');
-  assert.equal(saved.pdf.path, '/papers/한글 논문.pdf');
-  assert.deepEqual(saved.meta, pyMeta);
-  assert.equal('zotero' in saved, false);
+  const base = { cfg: opts.cfg, pythonPath: opts.pythonPath, resolveItem: async () => resolved, runPython: writePython(calls) };
+  const r = await extractZoteroItem({ ...base, key: 'kim2025reader', skipExisting: true });
+  assert.equal(r.id, 'kim2025reader');
+  assert.equal(r.existing, false);
+  assert.equal(r.outFile, path.join(dir, 'out', 'kim2025reader', 'source.json'));
+  assert.deepEqual(r.source.zotero, { itemKey: 'H9RA4VSE', attachmentKey: 'IG8JQQUI' });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await extractZoteroItem({ ...base, key: 'kim2025reader', skipExisting: true }), { id: 'kim2025reader', existing: true });
+  assert.equal(calls.length, 1);
+  // Without skipExisting (the CLI) the item is extracted again.
+  assert.equal((await extractZoteroItem({ ...base, key: 'kim2025reader' })).existing, false);
+  assert.equal(calls.length, 2);
 });
 
-test('extractFile with zoteroLink records keys and lets Zotero meta win', async () => {
+test('extractZoteroItem: Korean errors carry an HTTP status', async () => {
   const { dir, opts } = await setup();
-  const zoteroLink = { itemKey: 'H9RA4VSE', attachmentKey: 'IG8JQQUI', meta: resolved.meta };
-  const { source } = await extractFile({ cfg: opts.cfg, file: '/p.pdf', id: 'x1', zoteroLink, pythonPath: opts.pythonPath, runPython: filePython() });
-  assert.deepEqual(source.zotero, { itemKey: 'H9RA4VSE', attachmentKey: 'IG8JQQUI' });
-  assert.equal(source.meta.title, 'A Reader Paper');
-  const noMeta = await extractFile({ cfg: opts.cfg, file: '/p.pdf', id: 'x2', zoteroLink: { itemKey: 'K', attachmentKey: 'A' }, pythonPath: opts.pythonPath, runPython: filePython() });
-  assert.equal(noMeta.source.meta.title, 'PDF Title');
-  assert.ok(dir);
-});
-
-test('extractFile rejects unsafe id, missing venv and python failure with Korean messages', async () => {
-  const { dir, opts } = await setup();
-  const base = { cfg: opts.cfg, file: '/p.pdf', pythonPath: opts.pythonPath, runPython: filePython() };
-  await assert.rejects(extractFile({ ...base, id: '../evil' }), /폴더 이름으로 쓸 수 없습니다/);
-  await assert.rejects(extractFile({ ...base, id: 'ok', pythonPath: path.join(dir, 'nope') }), (e) => e.message.includes(VENV_INSTALL_COMMAND));
-  await assert.rejects(extractFile({ ...base, id: 'ok', runPython: async () => ({ code: 2, stderr: '스캔 PDF입니다\n' }) }), /^Error: 스캔 PDF입니다$/);
-  await assert.rejects(fs.access(path.join(dir, 'out', 'ok', 'source.json')));
+  const base = { cfg: opts.cfg, key: 'x', pythonPath: opts.pythonPath, runPython: writePython() };
+  const failWith = (message) => async () => { throw new Error(message); };
+  const status = (n, re) => (e) => e instanceof ExtractFailure && e.status === n && re.test(e.message);
+  await assert.rejects(extractZoteroItem({ ...base, resolveItem: failWith(NOT_RUNNING_MESSAGE) }), status(503, /Zotero가 실행 중이 아닙니다/));
+  await assert.rejects(extractZoteroItem({ ...base, resolveItem: failWith("Zotero에서 'x' 항목을 찾지 못했습니다.") }), status(404, /찾지 못했습니다/));
+  await assert.rejects(extractZoteroItem({ ...base, resolveItem: failWith(NO_PDF_MESSAGE_READ) }), status(422, /PDF 첨부가 없습니다/));
+  await assert.rejects(extractZoteroItem({ ...base, resolveItem: async () => ({ ...resolved, id: '../evil' }) }), status(400, /폴더 이름으로 쓸 수 없습니다/));
+  await assert.rejects(extractZoteroItem({ ...base, resolveItem: async () => resolved, pythonPath: path.join(dir, 'nope') }),
+    (e) => e.status === 500 && e.message.includes(VENV_INSTALL_COMMAND));
+  await assert.rejects(extractZoteroItem({ ...base, resolveItem: async () => resolved, runPython: async () => ({ code: 2, stderr: '스캔 PDF입니다\n' }) }),
+    status(500, /^스캔 PDF입니다$/));
+  await assert.rejects(fs.access(path.join(dir, 'out', 'kim2025reader', 'source.json')));
 });

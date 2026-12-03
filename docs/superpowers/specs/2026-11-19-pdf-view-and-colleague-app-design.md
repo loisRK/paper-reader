@@ -134,6 +134,8 @@
 
 ## 4단계: setup과 동료용 설명서
 
+> (2026-12-03 제외: 혼자 쓰는 도구로 범위를 줄임)
+
 - `npm run setup`: Node 버전 확인 → Python 3.10+ 확인 → `.venv` 생성과 추출기 설치 → `paper-reader.config.json`이 없으면 예시에서 만들기 → AI 도구·Zotero 감지 결과 출력. 이미 된 단계는 건너뛴다. 전역 설치는 하지 않는다.
 - README 맨 앞에 "동료용 빠른 시작"(clone → setup → reader → 폴더 지정 → 요약 만들기).
 - 지원 OS: macOS, Linux.

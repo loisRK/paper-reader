@@ -1,10 +1,8 @@
 import { el, clear, progressBar } from './dom.js';
 import { setupNotes } from './notes.js';
-import { setupCardMemos } from './card-memos.js';
 import { createPdfView } from './pdf-view.js';
 import { jobView, watchJob } from './digest.js';
 import { exportButton } from './obsidian.js';
-import { setupConnections } from './connections.js';
 
 const SECTION_LABELS = {
   motivation: '동기', gap: '빈틈(Gap)', idea: '아이디어', method: '방법', setup: '실험 설정',
@@ -319,7 +317,7 @@ function digestControl({ id, hasDigest, example, actions }) {
       cancel.disabled = false;
       return;
     }
-    if (job.state === 'done' && !job.existing) {
+    if (job.state === 'done') {
       const reload = el('button', { type: 'button', class: 'btn btn-small', text: '새로고침', onclick: () => actions.refreshList() });
       status.textContent = '새 요약이 준비되었습니다';
       box.replaceChildren(status, reload, logBox);
@@ -602,7 +600,6 @@ export function render(container, data, actions) {
     ))) : null,
     full && card.tables?.length ? card.tables.map((t) => tableNode(t, showEvidence, card.id)) : null,
     full && card.figures?.length ? el('ul', { class: 'figures', 'aria-label': '그림' }, card.figures.map((f) => figureLine(f, links, hasImage(f) ? showFigure : null))) : null,
-    memos?.memoNode(card.id),
     el('label', { class: 'read-check' }, check, ' 읽음'),
     );
     if (state.current === card.id) node.setAttribute('aria-current', 'true');
@@ -644,8 +641,6 @@ export function render(container, data, actions) {
       flow.append(el('p', { class: 'empty', text: '표시할 카드가 없습니다.' }));
       return;
     }
-    memos?.reset();
-    if (memos) flow.append(memos.bannerNode);
     const seen = new Set();
     const tkc = takeawayCard(digest?.takeaway);
     if (tkc) flow.append(takeawayNode(tkc));
@@ -655,8 +650,6 @@ export function render(container, data, actions) {
         flow.append(el('p', { class: 'bridge' }, richText(card.bridge, glossary, seen)));
       }
     });
-    if (memos) flow.append(memos.oldNode);
-    if (conn) flow.append(conn.node); // not a .card: no reading progress, no card focus
     if ('IntersectionObserver' in window) {
       observer = new IntersectionObserver((entries) => {
         const hit = entries.find((e) => e.isIntersecting);
@@ -689,36 +682,21 @@ export function render(container, data, actions) {
   }
   renderModeGroup();
 
-  let notesCtl = null;
-  const memos = actions.notes && actions.saveCardMemo
-    ? setupCardMemos({
-      id: data.id, actions, example: data.example === true, getMode: () => state.mode, refresh: () => notesCtl?.refresh(), cards,
-    })
-    : null;
-  notesCtl = actions.notes
+  const notesCtl = actions.notes
     ? setupNotes({
-      id: data.id, source, panel: source_, actions, example: data.example === true, onNotes: (n) => memos?.update(n),
+      id: data.id, source, panel: source_, actions, example: data.example === true,
       pdf: { view: () => pdf.view, pane: src.pdfPane },
     })
     : null;
   const notesStatus = notesCtl?.statusNode ?? null;
 
   const exporter = actions.exportObsidian ? exportButton({ id: data.id, actions }) : null;
-  const conn = actions.connections
-    ? setupConnections({
-      id: data.id, actions, example: data.example === true, hasDigest: !!digest && cards.length > 0, onEvidence: (ids) => showEvidence(ids),
-    })
-    : null;
   let disposed = false;
-  if (actions.obsidianSettings && (exporter || conn)) {
+  if (actions.obsidianSettings && exporter) {
     actions.obsidianSettings().then((s) => {
-      if (disposed) return;
-      exporter?.setSettings(s);
-      conn?.setSettings(s);
+      if (!disposed) exporter.setSettings(s);
     }, () => {
-      if (disposed) return;
-      exporter?.setSettings({ loadError: true });
-      conn?.setSettings({ loadError: true });
+      if (!disposed) exporter.setSettings({ loadError: true });
     });
   }
 
@@ -755,9 +733,7 @@ export function render(container, data, actions) {
     disposed = true;
     observer?.disconnect();
     dj.dispose();
-    conn?.dispose();
     pdf.view?.dispose();
-    memos?.dispose();
     notesCtl?.dispose();
     document.removeEventListener('keydown', onKey);
     document.body.classList.remove('paper-mode');

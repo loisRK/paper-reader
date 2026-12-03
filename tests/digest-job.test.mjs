@@ -31,7 +31,7 @@ async function waitFor(fn, ms = 2000) {
 const exists = (p) => fs.access(p).then(() => true, () => false);
 
 // outputDir with p1 (source + old digest), an example paper, and a rules file.
-async function setup(t, { pdfIds = [], extract, runs, agent = 'claude', researchContext, recordModel } = {}) {
+async function setup(t, { runs, agent = 'claude', researchContext, recordModel } = {}) {
   const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'pr-job-')));
   t.after(() => fs.rm(tmp, { recursive: true, force: true }));
   const out = path.join(tmp, 'out');
@@ -66,8 +66,6 @@ async function setup(t, { pdfIds = [], extract, runs, agent = 'claude', research
       runAgent,
       rulesFile,
       selectAgent: async () => agent,
-      findFolderPdf: async (id) => pdfIds.includes(id),
-      extract: extract ?? (async () => { throw new Error('no extract'); }),
       examplesDir: path.join(tmp, 'examples'),
       ...(recordModel ? { recordModel } : {}),
     },
@@ -212,47 +210,12 @@ test('shutdown cancels the running job and removes the workdir', async (t) => {
   assert.equal(c.jobs.get('p1').state, 'cancelled');
 });
 
-test('folder PDF (not yet extracted): extracting first, then writing', async (t) => {
-  let release;
-  const gate = new Promise((r) => { release = r; });
-  const runs = [];
-  const extracted = [];
-  let c;
-  const extract = async (id) => {
-    extracted.push(id);
-    await gate;
-    await fs.mkdir(path.join(c.out, id), { recursive: true });
-    await fs.writeFile(path.join(c.out, id, 'source.json'), JSON.stringify({ ...SOURCE, id }));
-  };
-  c = await setup(t, { runs, pdfIds: ['f1'], extract });
-  runs.push(c.writeDigest({ ...GOOD, paperId: 'f1' }));
-  const job = await c.jobs.start('f1');
-  assert.equal(job.state, 'extracting');
-  await waitFor(() => extracted.length === 1);
-  assert.equal(c.jobs.get('f1').state, 'extracting');
-  release();
-  await settled(c.jobs, 'f1');
-  assert.equal(c.jobs.get('f1').state, 'done');
-  assert.deepEqual(extracted, ['f1']);
-  assert.equal(JSON.parse(await fs.readFile(path.join(c.out, 'f1', 'digest.json'), 'utf8')).paperId, 'f1');
-  assert.equal(await exists(path.join(c.out, 'f1', 'digest.prev.json')), false);
-});
-
-test('extraction failure: failed with the extraction reason, tool never runs', async (t) => {
-  const runs = [];
-  const extract = async () => { const e = new Error('텍스트를 추출할 수 없습니다(스캔 PDF로 보입니다).'); e.status = 500; throw e; };
-  const c = await setup(t, { runs, pdfIds: ['f1'], extract });
-  await c.jobs.start('f1');
-  await settled(c.jobs, 'f1');
-  assert.equal(c.jobs.get('f1').state, 'failed');
-  assert.match(c.jobs.get('f1').message, /스캔 PDF/);
-  assert.equal(c.calls.length, 0);
-});
-
 test('start errors: 409 while running, 404 unknown, 400 example, 400 no tool', async (t) => {
   let release;
   const runs = [(w) => new Promise((r) => { release = async () => { await fs.writeFile(path.join(w, 'digest.json'), JSON.stringify(GOOD)); r({ code: 0 }); }; })];
-  const c = await setup(t, { runs, pdfIds: ['f1'] });
+  const c = await setup(t, { runs });
+  await fs.mkdir(path.join(c.out, 'f1'));
+  await fs.writeFile(path.join(c.out, 'f1', 'source.json'), JSON.stringify({ ...SOURCE, id: 'f1' }));
   await c.jobs.start('p1');
   await assert.rejects(c.jobs.start('f1'), (e) => e.status === 409 && e.message === '다른 논문의 요약을 만들고 있습니다.');
   await assert.rejects(c.jobs.start('p1'), (e) => e.status === 409);
@@ -337,13 +300,9 @@ test('unexpected error (digest save fails): fixed message without paths, raw err
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(c.out, 'p1', 'digest.json'), 'utf8')), OLD);
 });
 
-test('paths in extraction errors, tool logs and error hints are redacted', async (t) => {
-  const extract = async () => { throw new Error(`PDF를 열 수 없습니다: /Users/someone/papers/secret dir/x.pdf\ntrace`); };
-  const c = await setup(t, { runs: [], pdfIds: ['f1'], extract });
-  await c.jobs.start('f1');
-  await settled(c.jobs, 'f1');
+test('paths in tool logs and error hints are redacted', async (t) => {
   // Unquoted paths with spaces: everything up to the space collapses to its last segment (no home dir left).
-  assert.equal(c.jobs.get('f1').message, 'PDF를 열 수 없습니다: secret dir/x.pdf');
+  assert.equal(redactPaths('PDF를 열 수 없습니다: /Users/someone/papers/secret dir/x.pdf'), 'PDF를 열 수 없습니다: secret dir/x.pdf');
 
   const runs = [];
   const d = await setup(t, { runs });
@@ -357,18 +316,6 @@ test('paths in extraction errors, tool logs and error hints are redacted', async
   assert.ok(!JSON.stringify(j).includes(d.workdirs[0]), JSON.stringify(j));
   assert.ok(j.log.includes('오류: cannot write digest.json'));
   assert.equal(j.message, "실패: 'x'");
-});
-
-test('cancel during an extraction that then fails ends cancelled, not failed', async (t) => {
-  let release;
-  const gate = new Promise((r) => { release = r; });
-  const extract = async () => { await gate; throw new Error('추출 실패'); };
-  const c = await setup(t, { runs: [], pdfIds: ['f1'], extract });
-  await c.jobs.start('f1');
-  assert.equal(c.jobs.cancel('f1'), true);
-  release();
-  await settled(c.jobs, 'f1');
-  assert.equal(c.jobs.get('f1').state, 'cancelled');
 });
 
 test('the model a run reports is recorded (even when the attempt fails), never the job state', async (t) => {
@@ -441,39 +388,4 @@ test('revision suffix follows the highest one in the old ids; AI-written suffixe
   await settled(c.jobs, 'p1');
   assert.equal(c.jobs.get('p1').state, 'done', c.jobs.get('p1').message);
   assert.deepEqual(await idsOf(c.out, 'p1'), GOOD.cards.map((x) => `${x.id}-r5`));
-});
-
-test('folder PDF that merges into a paper with a digest: done without running the AI (Ruling I-3)', async (t) => {
-  const runs = [];
-  let c;
-  const extract = async () => ({ id: 'p1', state: 'digest', merged: true });
-  c = await setup(t, { runs, pdfIds: ['f1'], extract });
-  await c.jobs.start('f1');
-  await settled(c.jobs, 'f1');
-  const job = c.jobs.get('f1');
-  assert.equal(job.state, 'done');
-  assert.equal(job.message, "이미 요약이 있는 논문입니다. 다시 만들려면 논문 화면에서 '요약 다시 만들기'를 누르세요.");
-  assert.equal(job.paperId, 'p1');
-  assert.equal(job.existing, true);
-  assert.equal(c.jobs.get('p1').state, 'done');
-  assert.equal(c.calls.length, 0);
-  assert.deepEqual(JSON.parse(await fs.readFile(path.join(c.out, 'p1', 'digest.json'), 'utf8')), OLD);
-  assert.equal(await exists(path.join(c.out, 'p1', 'digest.prev.json')), false);
-});
-
-test('folder PDF that merges into an extracted paper without a digest still runs the AI', async (t) => {
-  const runs = [];
-  let c;
-  const extract = async () => {
-    await fs.mkdir(path.join(c.out, 'z1'), { recursive: true });
-    await fs.writeFile(path.join(c.out, 'z1', 'source.json'), JSON.stringify({ ...SOURCE, id: 'z1' }));
-    return { id: 'z1', state: 'extracted', merged: true };
-  };
-  c = await setup(t, { runs, pdfIds: ['f1'], extract });
-  runs.push(c.writeDigest({ ...GOOD, paperId: 'z1' }));
-  await c.jobs.start('f1');
-  await settled(c.jobs, 'f1');
-  assert.equal(c.jobs.get('f1').state, 'done', c.jobs.get('f1').message);
-  assert.equal(c.calls.length, 1);
-  assert.deepEqual(await idsOf(c.out, 'z1'), GOOD.cards.map((x) => x.id));
 });

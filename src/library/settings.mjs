@@ -2,7 +2,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const MAX_FOLDERS = 10;
 export const AGENT_IDS = ['claude', 'codex'];
 
 export class SettingsError extends Error {
@@ -36,20 +35,20 @@ function cleanProfiles(v) {
   return Object.keys(out).length ? out : undefined;
 }
 
-// obsidian: { vault, folder, summaryFolder?, researchNote } — validated by src/obsidian/settings.mjs before saving.
+// obsidian: { vault, folder, summaryFolder? } — validated by src/obsidian/settings.mjs before saving.
 // Settings saved before summaryFolder existed read without it (the server falls back to the default).
+// Keys of removed features (e.g. `researchNote`) are dropped.
 function cleanObsidian(v) {
   if (!isObj(v) || typeof v.vault !== 'string' || !v.vault || typeof v.folder !== 'string') return undefined;
-  if (v.researchNote !== null && v.researchNote !== undefined && typeof v.researchNote !== 'string') return undefined;
   if (v.summaryFolder !== undefined && typeof v.summaryFolder !== 'string') return undefined;
-  return { vault: v.vault, folder: v.folder, ...(v.summaryFolder ? { summaryFolder: v.summaryFolder } : {}), researchNote: v.researchNote || null };
+  return { vault: v.vault, folder: v.folder, ...(v.summaryFolder ? { summaryFolder: v.summaryFolder } : {}) };
 }
 
+// Unknown keys (e.g. `folders` from the removed paper-folder feature) are ignored and dropped on the next write.
 export async function readSettings(dataDir) {
   try {
     const v = JSON.parse(await fs.readFile(settingsFile(dataDir), 'utf8'));
-    const folders = Array.isArray(v?.folders) ? v.folders.filter((f) => typeof f === 'string') : [];
-    const out = { folders };
+    const out = {};
     if (AGENT_IDS.includes(v?.agent)) out.agent = v.agent;
     const agentProfile = cleanProfiles(v?.agentProfile);
     if (agentProfile) out.agentProfile = agentProfile;
@@ -59,12 +58,12 @@ export async function readSettings(dataDir) {
     if (obsidian) out.obsidian = obsidian;
     return out;
   } catch {
-    return { folders: [] };
+    return {};
   }
 }
 
 // Every read-modify-write of settings.json goes through one queue per file, so concurrent updates
-// (folder/tool choice vs. recording a run's model) never overwrite each other.
+// (tool choice vs. recording a run's model) never overwrite each other.
 const queues = new Map();
 function serialized(dataDir, fn) {
   const key = path.resolve(settingsFile(dataDir));
@@ -93,39 +92,14 @@ async function recordLastModelNow(dataDir, key, model, at) {
   await writeAtomic(dataDir, saved);
 }
 
-// `saved`: folders already in the settings. Only NEW paths must exist now, so an unplugged disk
-// never blocks adding or removing other folders (a saved but missing folder may be kept or removed).
-export async function validateFolders(folders, saved = []) {
-  if (!Array.isArray(folders) || folders.some((f) => typeof f !== 'string')) {
-    throw new SettingsError('folders는 경로 문자열의 배열이어야 합니다.');
-  }
-  if (folders.length > MAX_FOLDERS) throw new SettingsError(`폴더는 ${MAX_FOLDERS}개까지 지정할 수 있습니다.`);
-  const known = new Set(saved.map((f) => path.resolve(f)));
-  const out = [];
-  for (const raw of folders) {
-    const f = raw.trim();
-    if (!path.isAbsolute(f)) throw new SettingsError('절대 경로를 입력하세요.');
-    if (known.has(path.resolve(f))) {
-      if (!out.includes(path.resolve(f))) out.push(path.resolve(f));
-      continue;
-    }
-    let ok = false;
-    try { ok = (await fs.stat(f)).isDirectory(); } catch { ok = false; }
-    if (!ok) throw new SettingsError(`폴더를 찾을 수 없습니다: ${f}`);
-    const norm = path.resolve(f);
-    if (!out.includes(norm)) out.push(norm);
-  }
-  return out;
-}
-
-// Fields left undefined keep their saved value, so saving folders never drops `agent` and vice versa.
+// Fields left undefined keep their saved value, so saving the Obsidian settings never drops `agent` and vice versa.
 export function writeSettings(dataDir, changes = {}) {
   return serialized(dataDir, () => writeSettingsNow(dataDir, changes));
 }
 
-async function writeSettingsNow(dataDir, { folders, agent, agentProfile, obsidian } = {}) {
+async function writeSettingsNow(dataDir, { agent, agentProfile, obsidian } = {}) {
   const saved = await readSettings(dataDir);
-  const next = { folders: folders === undefined ? saved.folders : await validateFolders(folders, saved.folders) };
+  const next = {};
   if (agent !== undefined) {
     if (!AGENT_IDS.includes(agent)) throw new SettingsError('알 수 없는 AI 도구입니다.');
     next.agent = agent;

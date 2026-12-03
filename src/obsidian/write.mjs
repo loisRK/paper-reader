@@ -13,8 +13,6 @@ export class ObsidianError extends Error {
 }
 
 const MAX_NAME = 150;
-export const MAX_NOTES = 2000;
-const MAX_DIRS = 5000;
 
 const inside = (p, root) => p === root || p.startsWith(root + path.sep);
 
@@ -194,44 +192,4 @@ export async function writeNotes({ vault, notes }) {
     for (const p of plan) if (p.from) await fs.rm(p.from, { force: true }).catch(() => { p.from = null; });
     return plan.map((p) => ({ relPath: p.relPath, ...(p.from ? { renamed: [...p.parts, p.oldName].join('/') } : {}) }));
   });
-}
-
-/** Vault-relative `.md` paths (sorted), skipping hidden entries (.obsidian, .trash) and symlinks. */
-// `exclude`: vault-relative folder(s) (paper and summary notes) left out entirely, before the cap.
-export async function listVaultNotes(vault, { max = MAX_NOTES, exclude = null } = {}) {
-  const skip = new Set((Array.isArray(exclude) ? exclude : [exclude]).filter((x) => typeof x === 'string' && x));
-  const realVault = await resolveVault(vault);
-  const notes = [];
-  const queue = [''];
-  let dirs = 0;
-  let truncated = false;
-  while (queue.length) {
-    const rel = queue.shift();
-    if (++dirs > MAX_DIRS) { truncated = true; break; }
-    let entries;
-    try { entries = await fs.readdir(path.join(realVault, rel), { withFileTypes: true }); } catch { continue; }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const e of entries) {
-      if (e.name.startsWith('.') || e.isSymbolicLink()) continue;
-      const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isDirectory()) { if (!skip.has(r)) queue.push(r); }
-      else if (e.isFile() && /\.md$/i.test(e.name)) notes.push(r);
-    }
-  }
-  notes.sort((a, b) => a.localeCompare(b));
-  if (notes.length > max) { notes.length = max; truncated = true; }
-  return { notes, truncated };
-}
-
-/** Reads a vault-relative note; the real path must stay inside the vault. */
-export async function readVaultNote(vault, rel) {
-  const realVault = await resolveVault(vault);
-  const parts = relativeParts(rel, '노트');
-  const dir = await vaultDir(realVault, parts.slice(0, -1), { create: false });
-  if (!dir) throw new ObsidianError(400, '노트를 찾을 수 없습니다.');
-  let real;
-  try { real = await fs.realpath(path.join(dir, parts.at(-1))); } catch { throw new ObsidianError(400, '노트를 찾을 수 없습니다.'); }
-  if (!inside(real, realVault)) throw new ObsidianError(400, 'vault 밖의 노트는 읽지 않습니다.');
-  if (!(await fs.stat(real)).isFile()) throw new ObsidianError(400, '노트를 찾을 수 없습니다.');
-  return fs.readFile(real, 'utf8');
 }

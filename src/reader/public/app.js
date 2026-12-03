@@ -60,28 +60,12 @@ const actions = {
     }
   },
   digestTracker: digestTracker(sessionStore()),
-  // ---- Obsidian + research connection notes ----
+  // ---- Obsidian ----
   obsidianSettings: () => api('/api/obsidian/settings'),
   saveObsidianSettings: (body) => api('/api/obsidian/settings', sendJson('PUT', body)),
-  obsidianNotes: () => api('/api/obsidian/notes'),
   exportObsidian: (id) => api(`/api/papers/${encodeURIComponent(id)}/obsidian`, sendJson('POST', {})),
-  connections: (id) => api(`/api/papers/${encodeURIComponent(id)}/connections`),
-  startConnections: (id) => api(`/api/papers/${encodeURIComponent(id)}/connections`, sendJson('POST', {})),
-  cancelConnections: (id) => api(`/api/papers/${encodeURIComponent(id)}/connections-job/cancel`, sendJson('POST', {})),
-  // null when the server has no connections job for this paper (404).
-  async connectionsJob(id) {
-    try {
-      return await api(`/api/papers/${encodeURIComponent(id)}/connections-job`);
-    } catch (err) {
-      if (err.status === 404) return null;
-      throw err;
-    }
-  },
-  editConnection: (id, itemId, text) => api(`/api/papers/${encodeURIComponent(id)}/connections/${encodeURIComponent(itemId)}`, sendJson('PUT', { text })),
-  deleteConnection: (id, itemId) => api(`/api/papers/${encodeURIComponent(id)}/connections/${encodeURIComponent(itemId)}`, { method: 'DELETE' }),
-  // Folder settings / extract: throw Error(server message); the list view shows it in the toast.
-  saveFolders: (folders) => api('/api/library/folders', sendJson('PUT', { folders })),
-  extractPaper: (id) => api('/api/library/extract', sendJson('POST', { id })),
+  // "Zotero에서 추가": throws Error(server message); the list view shows it in the toast.
+  addFromZotero: (key) => api('/api/library/zotero', sendJson('POST', { key })),
   deletePaper: (id) => api(`/api/papers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   refreshList: () => route(),
   async saveProgress(id, progress) {
@@ -95,8 +79,6 @@ const actions = {
   addHighlight: (id, body) => api(`/api/papers/${encodeURIComponent(id)}/highlights`, sendJson('POST', body)),
   updateHighlight: (id, hid, body) => api(`/api/papers/${encodeURIComponent(id)}/highlights/${encodeURIComponent(hid)}`, sendJson('PUT', body)),
   removeHighlight: (id, hid) => api(`/api/papers/${encodeURIComponent(id)}/highlights/${encodeURIComponent(hid)}`, { method: 'DELETE' }),
-  saveCardMemo: (id, cardId, text) => api(`/api/papers/${encodeURIComponent(id)}/card-memos/${encodeURIComponent(cardId)}`, { ...sendJson('PUT', { text }), keepalive: true }),
-  resolveNoteConflict: (id, choice) => api(`/api/papers/${encodeURIComponent(id)}/note-conflict`, sendJson('POST', { choice })),
   // Body must be JSON ({}): the server rejects empty bodies. Never throws.
   async authorize() {
     try { return await api('/api/zotero/authorize', sendJson('POST', {})); } catch (err) { return { ok: false, status: 'offline', error: err.message }; }
@@ -152,10 +134,10 @@ async function route() {
       document.title = `검색 ${name} · Paper Reader`;
       searchView.render(app, { name, search }, actions);
     } else {
-      const [{ papers, folders, hashing }, searches] = await Promise.all([api('/api/papers'), api('/api/searches')]);
+      const [{ papers }, searches] = await Promise.all([api('/api/papers'), api('/api/searches')]);
       if (seq !== routeSeq) return;
       document.title = 'Paper Reader';
-      dispose = listView.render(app, { papers, folders, hashing, searches }, actions) ?? null;
+      dispose = listView.render(app, { papers, searches }, actions) ?? null;
     }
     window.scrollTo(0, 0);
     app.querySelector('h1')?.focus({ preventScroll: true });

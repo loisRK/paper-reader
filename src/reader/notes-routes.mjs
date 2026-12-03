@@ -1,15 +1,14 @@
-// /api/papers/:id/{notes,highlights,card-memos,note-conflict} 와 /api/zotero/authorize 라우트.
+// /api/papers/:id/{notes,highlights} 와 /api/zotero/authorize 라우트.
 // 쓰기 라우트는 로컬 저장(notes.json/pending.json)만 하고 바로 응답한다.
 // Zotero 전송은 GET /notes 폴링마다 실행되는 syncPaper가 맡는다.
 import { readPaper } from './store.mjs';
-import { readNotes, addHighlight, updateHighlight, removeHighlight, setCardMemo, resolveNoteConflict } from '../notes/store.mjs';
+import { readNotes, addHighlight, updateHighlight, removeHighlight } from '../notes/store.mjs';
 import { syncPaper } from '../notes/sync.mjs';
 import { ZOTERO_COLORS, toZoteroAnnotation } from '../zotero/annotations.mjs';
 import { getServerInfo as realGetServerInfo, createZoteroWriter } from '../zotero/write.mjs';
 
 const MAX_SENTENCES = 20;
 const MAX_COMMENT = 2000;
-const MAX_MEMO = 5000;
 const AUTH_STATUSES = new Set(['denied', 'rate-limited', 'readonly', 'offline']);
 const COLORS = new Set(Object.values(ZOTERO_COLORS));
 const EXAMPLE_MESSAGE = '예제 논문에는 메모를 저장하지 않습니다.';
@@ -17,9 +16,9 @@ const EXAMPLE_MESSAGE = '예제 논문에는 메모를 저장하지 않습니다
 const pageOf = (source, sid) => source.sentences?.[sid]?.page ?? 0;
 const seqOf = (sid) => Number(/-s(\d+)$/.exec(sid)?.[1] ?? Infinity);
 
-// helpers = { HttpError, checkName, readBody, sendJson, validated } from server.mjs
+// helpers = { HttpError, checkName, readBody, sendJson } from server.mjs
 export function createNotesRoutes(cfg, { out, opts, fetchImpl, zotero }, helpers) {
-  const { HttpError, checkName, readBody, sendJson, validated } = helpers;
+  const { HttpError, checkName, readBody, sendJson } = helpers;
   const getServerInfo = zotero?.getServerInfo ?? ((c) => realGetServerInfo(c, { fetchImpl }));
   // One writer per server: it holds the in-memory single-use key from "한 번만 허용".
   const writer = zotero?.writer ?? createZoteroWriter(cfg, { fetchImpl });
@@ -66,13 +65,12 @@ export function createNotesRoutes(cfg, { out, opts, fetchImpl, zotero }, helpers
     if (!b.example) {
       writer.resetInfo?.();
       const serverInfo = await getServerInfo(cfg);
-      const cards = validated(b).digest?.cards ?? [];
-      sync = await syncPaper(out, id, { source: b.source, cards, writer, serverInfo });
+      sync = await syncPaper(out, id, { source: b.source, writer, serverInfo });
     }
     const fresh = await readNotes(out, id); // after sync: reflects pulled annotations
     return {
-      highlights: fresh.highlights, cardMemos: fresh.cardMemos, zoteroAnnotations: fresh.zoteroAnnotations,
-      note: fresh.note, status: sync.status, pending: sync.pending, message: sync.message,
+      highlights: fresh.highlights, zoteroAnnotations: fresh.zoteroAnnotations,
+      status: sync.status, pending: sync.pending, message: sync.message,
       failed: sync.failed ?? 0, failedMessage: sync.failedMessage ?? null,
       needsReextract: b.needsReextract,
     };
@@ -125,31 +123,6 @@ export function createNotesRoutes(cfg, { out, opts, fetchImpl, zotero }, helpers
       return true;
     }
 
-    if (section === 'card-memos' && parts.length === 5 && method === 'PUT') {
-      const id = checkName(rawId, 'id');
-      const cardId = checkName(rawSub, '카드 id');
-      const b = await loadPaper(id, { write: true });
-      const cardIds = new Set((validated(b).digest?.cards ?? []).map((c) => c.id));
-      if (!cardIds.has(cardId)) throw new HttpError(404, '요약 카드를 찾을 수 없습니다.');
-      const body = await readBody(req);
-      if (typeof body?.text !== 'string' || body.text.length > MAX_MEMO) {
-        throw new HttpError(400, `text는 ${MAX_MEMO}자 이하의 문자열이어야 합니다.`);
-      }
-      sendJson(res, 200, { cardId, text: await setCardMemo(out, id, cardId, body.text) });
-      return true;
-    }
-
-    if (section === 'note-conflict' && parts.length === 4 && method === 'POST') {
-      const id = checkName(rawId, 'id');
-      await loadPaper(id, { write: true });
-      const body = await readBody(req);
-      if (body?.choice !== 'overwrite' && body?.choice !== 'keep-zotero') {
-        throw new HttpError(400, 'choice는 "overwrite" 또는 "keep-zotero"여야 합니다.');
-      }
-      await resolveNoteConflict(out, id, body.choice);
-      sendJson(res, 200, { ok: true });
-      return true;
-    }
     return false;
   };
 }

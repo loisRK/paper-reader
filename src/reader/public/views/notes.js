@@ -52,7 +52,7 @@ export function sentenceMarks(notes) {
 }
 
 export const emptyNotes = () => ({
-  highlights: [], cardMemos: {}, zoteroAnnotations: [], note: null,
+  highlights: [], zoteroAnnotations: [],
   status: 'readonly', pending: 0, message: null, failed: 0, failedMessage: null, needsReextract: false,
 });
 
@@ -100,8 +100,7 @@ export function statusVisible(n) {
   if (!n) return false;
   if (n.status === 'needs-auth' || n.status === 'denied' || n.status === 'rate-limited') return true;
   if (n.status === 'offline' && (n.pending ?? 0) > 0) return true;
-  if ((n.failed ?? 0) > 0) return true;
-  return Boolean(n.note?.conflict);
+  return (n.failed ?? 0) > 0;
 }
 
 // The popover's textarea holds an edit that is not saved yet.
@@ -226,7 +225,7 @@ function swatches(current, onPick) {
 // source: extracted source (blocks, sentences); panel: the .source element.
 // pdf (optional): { view: () => createPdfView handle | null, pane: the PDF tab panel inside `panel` }.
 // Returns { statusNode, refresh, pdfChanged, dispose } — call pdfChanged() once a PDF view exists.
-export function setupNotes({ id, source, panel, actions, onNotes, example = false, pdf = null }) {
+export function setupNotes({ id, source, panel, actions, example = false, pdf = null }) {
   // Example papers never store memos (writes are 403): one static line, no badge, no
   // authorize button, no re-extract hint, no selection toolbar, no polling.
   if (example) {
@@ -254,7 +253,6 @@ export function setupNotes({ id, source, panel, actions, onNotes, example = fals
     statusNode.className = `notes-status st-${n.status}`;
     setChildren(statusNode,
       ['connected', 'local', 'example', 'readonly'].includes(n.status) ? null : el('span', { class: 'st-badge', text: statusText(n.status, n.pending) }),
-      n.note?.conflict ? el('span', { class: 'st-badge st-failed', text: 'Zotero 노트가 바뀌어 확인이 필요합니다' }) : null,
       n.failed > 0 ? el('span', { class: 'st-badge st-failed', text: failedText(n.failed), title: n.failedMessage ?? '' }) : null,
       needsAuth ? el('button', {
         type: 'button', class: 'btn btn-quiet', text: 'Zotero 쓰기 허용', 'aria-label': 'Zotero 쓰기 허용 요청',
@@ -609,7 +607,6 @@ export function setupNotes({ id, source, panel, actions, onNotes, example = fals
         s.notes = n;
         renderStatus();
         renderMarks();
-        onNotes?.(n);
         // Highlight gone: close, unless typed text is unsaved (left open so it is not lost).
         if (s.popover && !(sentenceMarks(n).has(s.popover)) && !unsavedEdits().length) removePopover();
         if (s.sel) renderToolbar();

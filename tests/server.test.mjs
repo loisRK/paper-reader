@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { createServer } from '../src/reader/server.mjs';
-import { folderPaperId } from '../src/library/scan.mjs';
 import { fullDigest } from './fixtures/digest-fixture.mjs';
 
 let dir, server, base;
@@ -58,10 +57,11 @@ const post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'content-
 
 test('lists papers with read progress', async () => {
   await put('/api/papers/p1/progress', { read: ['c1', 'zzz'], mode: '3min', focus: false });
-  const { papers: list, folders } = await (await fetch(`${base}/api/papers`)).json();
-  assert.deepEqual(folders, []);
+  const body = await (await fetch(`${base}/api/papers`)).json();
+  assert.deepEqual(Object.keys(body), ['papers']);
+  const list = body.papers;
   const p1 = list.find((p) => p.id === 'p1');
-  assert.deepEqual(p1, { id: 'p1', example: false, title: 'T1', journal: 'J1', date: '2025-01-01', hasDigest: true, cardsRead: 1, cardsTotal: 2, state: 'digest', origin: 'zotero', linked: true });
+  assert.deepEqual(p1, { id: 'p1', example: false, title: 'T1', journal: 'J1', date: '2025-01-01', hasDigest: true, cardsRead: 1, cardsTotal: 2, state: 'digest', linked: true });
   assert.equal(list.find((p) => p.id === 'p3').state, 'extracted');
   assert.equal(list.find((p) => p.id === 'p3').linked, false);
   const p2 = list.find((p) => p.id === 'p2');
@@ -172,31 +172,23 @@ test('missing zotero keys give null links', async () => {
   assert.deepEqual(body.links, { zoteroPdf: null, pdf: false, zoteroItem: null });
 });
 
-test('Korean search slug round-trips: runSearch file → list → read → register', async () => {
-  const { runSearch } = await import('../src/search/run.mjs');
-  const { DEFAULTS } = await import('../src/config.mjs');
+test('Korean search-results file (no sections, e.g. a briefing) round-trips: list → read → register', async () => {
   const kdir = await fs.mkdtemp(path.join(os.tmpdir(), 'pr-ko-'));
-  const cfg = { ...structuredClone(DEFAULTS), outputDir: kdir, reader: { port: 0 }, zotero: { baseUrl: 'http://127.0.0.1:1' } };
-  const work = { openalexId: 'W1', doi: '10.1/k', title: 'K', abstract: '', authors: ['A B'], journal: 'J', issn: [], publicationDate: '2026-01-10', citedBy: 3, countsByYear: [{ year: 2026, count: 3 }], topic: null, oaPdfUrl: null };
-  const r = await runSearch('이상 탐지', cfg, {
-    now: new Date('2026-11-18T00:00:00Z'),
-    search: async () => [work],
-    verify: async () => ({ ok: true, reason: null, verification: { crossrefType: 'journal-article', doiResolves: true } }),
-    metricsIndex: { sjr: new Map(), mjl: new Map() },
-  });
-  const name = path.basename(r.path, '.json');
-  assert.equal(name, '2026-11-18-이상-탐지');
+  const name = '2026-11-18-이상-탐지';
+  await fs.mkdir(path.join(kdir, '_search'));
+  const briefing = { papers: [{ n: 1, title: 'K', doi: '10.1/k', authors: ['A B'], journal: 'J', publicationDate: '2026-01-10', summaryKo: '한 줄 요약' }] };
+  await fs.writeFile(path.join(kdir, '_search', `${name}.json`), JSON.stringify(briefing));
   await fs.writeFile(path.join(kdir, '_search', 'bad name!.json'), '{}');
   const kcalls = [];
-  const ks = createServer(cfg, { fetchImpl: async (url) => { kcalls.push(url); return { status: 201 }; } });
+  const ks = createServer({ outputDir: kdir, reader: { port: 0 }, zotero: { baseUrl: 'http://127.0.0.1:1' } }, { fetchImpl: async (url) => { kcalls.push(url); return { status: 201 }; } });
   await new Promise((res) => ks.listen(0, '127.0.0.1', res));
   const kbase = `http://127.0.0.1:${ks.address().port}`;
   try {
     assert.deepEqual(await (await fetch(`${kbase}/api/searches`)).json(), [name]);
     const got = await fetch(`${kbase}/api/searches/${encodeURIComponent(name)}`);
     assert.equal(got.status, 200);
-    assert.equal((await got.json()).query, '이상 탐지');
-    const reg = await fetch(`${kbase}/api/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ search: name, n: r.papers[0].n }) });
+    assert.deepEqual(await got.json(), briefing);
+    const reg = await fetch(`${kbase}/api/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ search: name, n: 1 }) });
     assert.equal(reg.status, 200);
     assert.equal(kcalls.length, 1);
   } finally {
@@ -264,14 +256,14 @@ test('GET notes returns status and runs sync once', async (t) => {
   assert.equal(r.status, 200);
   const body = await r.json();
   assert.deepEqual(body.highlights, []);
-  assert.deepEqual(body.cardMemos, {});
   assert.deepEqual(body.zoteroAnnotations, []);
   assert.equal(body.status, 'offline');
   assert.equal(body.pending, 0);
   assert.equal(body.failed, 0);
   assert.equal(body.failedMessage, null);
   assert.equal(body.needsReextract, true);
-  assert.ok('pending' in body && 'message' in body && 'note' in body);
+  assert.ok('pending' in body && 'message' in body);
+  assert.ok(!('cardMemos' in body) && !('note' in body));
   assert.equal(zcalls.info, 1);
   assert.equal(zcalls.reset, 1);
   assert.equal((await req('GET', '/api/papers/nope/notes')).status, 404);
@@ -323,8 +315,6 @@ test('POST highlights on example paper → 403', async (t) => {
   const r = await req('POST', '/api/papers/exa/highlights', { sentenceIds: ['exa-s1'] });
   assert.equal(r.status, 403);
   assert.equal((await r.json()).error, '예제 논문에는 메모를 저장하지 않습니다.');
-  assert.equal((await req('PUT', '/api/papers/exa/card-memos/c1', { text: 'x' })).status, 403);
-  assert.equal((await req('POST', '/api/papers/exa/note-conflict', { choice: 'overwrite' })).status, 403);
 });
 
 test('PUT/DELETE highlight, unknown hid → 404', async (t) => {
@@ -347,27 +337,6 @@ test('DELETE without allowed Host → 403', async (t) => {
     http.request({ host: '127.0.0.1', port: server.address().port, path: '/api/papers/n1/highlights/h-x', method: 'DELETE', headers: { Host: 'evil.example' } }, (r) => { r.resume(); resolve(r.statusCode); }).on('error', reject).end();
   });
   assert.equal(status, 403);
-});
-
-test('PUT card memo then GET notes shows it; empty deletes; too long 400', async (t) => {
-  const { req } = await notesServer(t);
-  assert.equal((await req('PUT', '/api/papers/n1/card-memos/c1', { text: '메모' })).status, 200);
-  assert.deepEqual((await (await req('GET', '/api/papers/n1/notes')).json()).cardMemos, { c1: '메모' });
-  assert.equal((await req('PUT', '/api/papers/n1/card-memos/c1', { text: '' })).status, 200);
-  assert.deepEqual((await (await req('GET', '/api/papers/n1/notes')).json()).cardMemos, {});
-  assert.equal((await req('PUT', '/api/papers/n1/card-memos/c1', { text: 'x'.repeat(5001) })).status, 400);
-  assert.equal((await req('PUT', '/api/papers/n1/card-memos/c1', { text: 3 })).status, 400);
-  assert.equal((await req('PUT', '/api/papers/n1/card-memos/bad%20id!', { text: 'x' })).status, 400);
-  // memos of cards from an earlier digest are read-only
-  assert.equal((await req('PUT', '/api/papers/n1/card-memos/c99', { text: 'x' })).status, 404);
-});
-
-test('note-conflict resolves; invalid choice 400', async (t) => {
-  const { req } = await notesServer(t);
-  const r = await req('POST', '/api/papers/n1/note-conflict', { choice: 'keep-zotero' });
-  assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), { ok: true });
-  assert.equal((await req('POST', '/api/papers/n1/note-conflict', { choice: 'x' })).status, 400);
 });
 
 test('POST /api/zotero/authorize maps outcomes to 200 JSON', async (t) => {
@@ -403,13 +372,15 @@ test('authorize requires application/json (415 for text/plain, no dialog)', asyn
   assert.equal(zcalls.authorize, 1);
 });
 
-test('card memo for unknown or special cardId → 404', async (t) => {
-  const { req } = await notesServer(t);
-  for (const c of ['__proto__', 'constructor', 'nope']) {
-    const r = await req('PUT', `/api/papers/n1/card-memos/${c}`, { text: 'x' });
-    assert.equal(r.status, 404, c);
-    assert.equal((await r.json()).error, '요약 카드를 찾을 수 없습니다.');
-  }
+test('removed card-memo and note-conflict routes are gone (404); an old cardMemos field stays on disk', async (t) => {
+  const { req, dir } = await notesServer(t);
+  await fs.writeFile(path.join(dir, 'n1', 'notes.json'), JSON.stringify({ highlights: [], cardMemos: { c1: '옛 메모' } }));
+  assert.equal((await req('PUT', '/api/papers/n1/card-memos/c1', { text: 'x' })).status, 404);
+  assert.equal((await req('POST', '/api/papers/n1/note-conflict', { choice: 'overwrite' })).status, 404);
+  assert.equal((await req('POST', '/api/papers/n1/highlights', { sentenceIds: ['n1-s1'] })).status, 201);
+  const saved = JSON.parse(await fs.readFile(path.join(dir, 'n1', 'notes.json'), 'utf8'));
+  assert.equal(saved.highlights.length, 1);
+  assert.deepEqual(saved.cardMemos, { c1: '옛 메모' });
 });
 
 test('serves figure images from paper dir, then examples dir', async () => {
@@ -595,158 +566,126 @@ test('serves vendored pdf.js assets with correct MIME types', async () => {
 });
 
 
-// ---- POST /api/library/extract ----
-async function extractServer(t, deps = {}) {
-  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'pr-ext-')));
-  const root = path.join(tmp, '논문 폴더');
-  const dataDir = path.join(tmp, 'data');
+// ---- POST /api/library/zotero ("Zotero에서 추가") ----
+const zsource = { extractorVersion: 1, pymupdfVersion: '1', pages: [{ page: 1 }], blocks: [], sentences: { 'p1-s1': { text: 'a', page: 1 } }, figures: [] };
+const zitem = { id: 'kim2025z', itemKey: 'H9RA4VSE', attachmentKey: 'IG8JQQUI', pdfPath: '/x/paper.pdf', meta: { title: 'Z Paper', journal: 'J', date: '2025' } };
+
+async function zoteroAddServer(t, deps = {}) {
+  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'pr-zadd-')));
   const out = path.join(tmp, 'out');
-  await fs.mkdir(root, { recursive: true });
   await fs.mkdir(out, { recursive: true });
-  const pdfFile = path.join(root, 'one paper.pdf');
-  await fs.writeFile(pdfFile, Buffer.from('%PDF-1.1\n% one\n%%EOF\n'));
-  await fs.mkdir(dataDir, { recursive: true });
-  await fs.writeFile(path.join(dataDir, 'settings.json'), JSON.stringify({ folders: [root] }));
-  const s = createServer({ outputDir: out, dataDir, reader: { port: 0 }, zotero: { baseUrl: 'http://127.0.0.1:1' } }, { examplesDir: path.join(tmp, 'none'), ...deps });
+  const python = path.join(tmp, 'python');
+  await fs.writeFile(python, '');
+  const s = createServer({ outputDir: out, dataDir: path.join(tmp, 'data'), reader: { port: 0 }, zotero: { baseUrl: 'http://127.0.0.1:1' } },
+    { examplesDir: path.join(tmp, 'none'), pythonPath: python, ...deps });
   await new Promise((r) => s.listen(0, '127.0.0.1', r));
   t.after(async () => { s.close(); await fs.rm(tmp, { recursive: true, force: true }); });
-  const base = `http://127.0.0.1:${s.address().port}`;
-  const post = (body, headers = { 'content-type': 'application/json' }) => fetch(`${base}/api/library/extract`, { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
-  const listed = async () => (await (await fetch(`${base}/api/papers`)).json()).papers.find((p) => p.state === 'pdf');
-  return { post, listed, pdfFile, out, base };
+  const b = `http://127.0.0.1:${s.address().port}`;
+  const add = (body, headers = { 'content-type': 'application/json' }) => fetch(`${b}/api/library/zotero`, { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  return { b, out, tmp, add };
 }
 
-test('extract route: 200 with injected extractor, then link step runs, source PDF untouched', async (t) => {
-  const calls = [];
-  const links = [];
-  let ctx;
-  const extractFile = async ({ cfg, file, id }) => {
-    calls.push({ file, id, outputDir: cfg.outputDir });
-    await fs.mkdir(path.join(cfg.outputDir, id), { recursive: true });
-    await fs.writeFile(path.join(cfg.outputDir, id, 'source.json'), JSON.stringify({ id, meta: { title: 'T' }, pages: [], sentences: {} }));
-    return { id, source: {} };
-  };
-  const linkToZotero = async (outputDir, id) => { links.push({ outputDir, id }); return false; };
-  ctx = await extractServer(t, { extractFile, linkToZotero });
-  const before = await fs.readFile(ctx.pdfFile);
-  const paper = await ctx.listed();
-  assert.ok(paper);
-  assert.equal((await ctx.post({}, { 'content-type': 'text/plain' })).status, 415);
-  const res = await ctx.post({ id: paper.id });
-  assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { id: paper.id, state: 'extracted' });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].file, ctx.pdfFile);
-  assert.equal(calls[0].id, paper.id);
-  assert.deepEqual(links, [{ outputDir: ctx.out, id: paper.id }]);
-  assert.deepEqual(await fs.readFile(ctx.pdfFile), before);
+test('zotero add: 415 for non-JSON, 400 for a missing key, 405 for GET', async (t) => {
+  let resolved = 0;
+  const ctx = await zoteroAddServer(t, { resolveItem: async () => { resolved += 1; return zitem; } });
+  assert.equal((await ctx.add({ key: 'kim2025z' }, { 'content-type': 'text/plain' })).status, 415);
+  for (const body of [{}, { key: '' }, { key: '   ' }, { key: 3 }, { key: 'x'.repeat(501) }]) {
+    const r = await ctx.add(body);
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.match((await r.json()).error, /citekey/);
+  }
+  assert.equal((await fetch(`${ctx.b}/api/library/zotero`)).status, 405);
+  assert.equal(resolved, 0);
 });
 
-test('extract route: 404 for unknown id, 400 for bad body, default link step is a no-op', async (t) => {
-  const extractFile = async ({ cfg, id }) => { await fs.mkdir(path.join(cfg.outputDir, id), { recursive: true }); return { id, source: {} }; };
-  const { post, listed } = await extractServer(t, { extractFile });
-  const miss = await post({ id: 'ghost-12345678' });
-  assert.equal(miss.status, 404);
-  assert.equal((await miss.json()).error, '폴더에서 이 PDF를 찾을 수 없습니다.');
-  assert.equal((await post({ id: '../x' })).status, 400);
-  assert.equal((await post({})).status, 400);
-  assert.equal((await post({ id: (await listed()).id })).status, 200);
+test('zotero add: resolves the item, extracts it with Python, then lists it as a Zotero-linked paper', async (t) => {
+  const keys = [];
+  const runs = [];
+  const ctx = await zoteroAddServer(t, {
+    resolveItem: async (key) => { keys.push(key); return zitem; },
+    runPython: async (_py, args) => { runs.push(args); await fs.writeFile(args[2], JSON.stringify(zsource)); return { code: 0, stderr: '' }; },
+  });
+  const r = await ctx.add({ key: ' zotero://select/library/items/H9RA4VSE ' });
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { id: 'kim2025z', existing: false });
+  assert.deepEqual(keys, ['zotero://select/library/items/H9RA4VSE']);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0][1], '/x/paper.pdf');
+  const saved = JSON.parse(await fs.readFile(path.join(ctx.out, 'kim2025z', 'source.json'), 'utf8'));
+  assert.deepEqual(saved.zotero, { itemKey: 'H9RA4VSE', attachmentKey: 'IG8JQQUI' });
+  assert.equal(saved.meta.title, 'Z Paper');
+  const listed = (await (await fetch(`${ctx.b}/api/papers`)).json()).papers.find((p) => p.id === 'kim2025z');
+  assert.equal(listed.state, 'extracted');
+  assert.equal(listed.linked, true);
 });
 
-test('extract route: 409 while another extraction runs, 500 with the reason on failure, then free again', async (t) => {
+test('zotero add: an item already in the app is not extracted again (existing: true)', async (t) => {
+  let runs = 0;
+  const ctx = await zoteroAddServer(t, {
+    resolveItem: async () => zitem,
+    runPython: async () => { runs += 1; return { code: 1, stderr: 'must not run' }; },
+  });
+  await fs.mkdir(path.join(ctx.out, 'kim2025z'));
+  const existing = JSON.stringify({ id: 'kim2025z', meta: { title: 'old' }, pages: [], sentences: {} });
+  await fs.writeFile(path.join(ctx.out, 'kim2025z', 'source.json'), existing);
+  const r = await ctx.add({ key: 'kim2025z' });
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { id: 'kim2025z', existing: true });
+  assert.equal(runs, 0);
+  assert.equal(await fs.readFile(path.join(ctx.out, 'kim2025z', 'source.json'), 'utf8'), existing);
+});
+
+test('zotero add: Zotero errors come back as Korean messages with a status; nothing is written', async (t) => {
+  const { NOT_RUNNING_MESSAGE, NO_PDF_MESSAGE_READ } = await import('../src/zotero/local.mjs');
+  let fail = "Zotero에서 'nope' 항목을 찾지 못했습니다.";
+  const ctx = await zoteroAddServer(t, { resolveItem: async () => { throw new Error(fail); } });
+  const nf = await ctx.add({ key: 'nope' });
+  assert.equal(nf.status, 404);
+  assert.equal((await nf.json()).error, "Zotero에서 'nope' 항목을 찾지 못했습니다.");
+  fail = NOT_RUNNING_MESSAGE;
+  const off = await ctx.add({ key: 'nope' });
+  assert.equal(off.status, 503);
+  assert.equal((await off.json()).error, NOT_RUNNING_MESSAGE);
+  fail = NO_PDF_MESSAGE_READ;
+  assert.equal((await ctx.add({ key: 'nope' })).status, 422);
+  assert.deepEqual(await fs.readdir(ctx.out), []);
+});
+
+test('zotero add: missing Python venv → 500 with the install hint (first line only)', async (t) => {
+  const ctx = await zoteroAddServer(t, { resolveItem: async () => zitem, pythonPath: '/nonexistent/python' });
+  const r = await ctx.add({ key: 'kim2025z' });
+  assert.equal(r.status, 500);
+  assert.match((await r.json()).error, /Python 추출기 환경\(\.venv\)이 없습니다/);
+});
+
+test('zotero add: one extraction at a time (409 while busy), free again afterwards', async (t) => {
   let release;
   const gate = new Promise((r) => { release = r; });
-  let n = 0;
-  const extractFile = async ({ id }) => {
-    n += 1;
-    if (n === 1) await gate;
-    if (n === 2) throw new Error('텍스트를 추출할 수 없습니다(스캔 PDF로 보입니다).');
-    return { id, source: {} };
+  const calls = [];
+  const extractZoteroItem = async ({ key, skipExisting }) => {
+    calls.push({ key, skipExisting });
+    if (calls.length === 1) await gate;
+    return { id: key, existing: false };
   };
-  const { post, listed } = await extractServer(t, { extractFile });
-  const id = (await listed()).id;
-  const first = post({ id });
-  await new Promise((r) => setTimeout(r, 100));
-  const busy = await post({ id });
+  const ctx = await zoteroAddServer(t, { extractZoteroItem });
+  const first = ctx.add({ key: 'a1' });
+  for (let i = 0; i < 200 && !calls.length; i += 1) await new Promise((r) => setTimeout(r, 5));
+  const busy = await ctx.add({ key: 'b2' });
   assert.equal(busy.status, 409);
   assert.equal((await busy.json()).error, '다른 논문을 추출하고 있습니다. 끝난 뒤 다시 시도하세요.');
   release();
-  assert.equal((await first).status, 200);
-  const fail = await post({ id });
-  assert.equal(fail.status, 500);
-  assert.match((await fail.json()).error, /스캔 PDF/);
-  assert.equal((await post({ id })).status, 200);
+  assert.deepEqual(await (await first).json(), { id: 'a1', existing: false });
+  assert.equal((await ctx.add({ key: 'b2' })).status, 200);
+  assert.deepEqual(calls, [{ key: 'a1', skipExisting: true }, { key: 'b2', skipExisting: true }]);
 });
 
-async function linkServer(t, deps) {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'reader-link-'));
-  const out = path.join(tmp, 'out');
-  for (const [id, zotero] of [['unl', undefined], ['lnk', { itemKey: 'ABCD1234', attachmentKey: 'ATT00001' }]]) {
-    await fs.mkdir(path.join(out, id), { recursive: true });
-    await fs.writeFile(path.join(out, id, 'source.json'), JSON.stringify({ id, ...(zotero ? { zotero } : {}), meta: { title: id }, pdf: { path: path.join(tmp, `${id}.pdf`), md5: 'm' }, pages: [], sentences: {} }));
-  }
-  const s = createServer({ outputDir: out, reader: { port: 0 }, zotero: { baseUrl: 'http://127.0.0.1:1' } }, { examplesDir: path.join(tmp, 'none'), ...deps });
-  await new Promise((r) => s.listen(0, '127.0.0.1', r));
-  t.after(async () => { s.close(); await fs.rm(tmp, { recursive: true, force: true }); });
-  return `http://127.0.0.1:${s.address().port}`;
-}
-
-test('paper list retries linking unlinked papers in the background, once per cooldown, without blocking', async (t) => {
-  const calls = [];
-  let release;
-  const gate = new Promise((r) => { release = r; });
-  const base = await linkServer(t, { linkToZotero: async (o, id) => { calls.push(id); await gate; return true; } });
-  const first = await fetch(`${base}/api/papers`); // must answer while the link attempt is still pending
-  assert.equal(first.status, 200);
-  await fetch(`${base}/api/papers`);
-  assert.deepEqual(calls, ['unl']);
-  release();
-  await new Promise((r) => setTimeout(r, 20));
-  await fetch(`${base}/api/papers`);
-  assert.deepEqual(calls, ['unl']); // cooldown: no retry within 30 s
-});
-
-test('paper list: link failures are swallowed and retried after the cooldown', async (t) => {
-  const calls = [];
-  const base = await linkServer(t, { linkCooldownMs: 0, linkToZotero: async (o, id) => { calls.push(id); throw new Error('boom'); } });
-  assert.equal((await fetch(`${base}/api/papers`)).status, 200);
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal((await fetch(`${base}/api/papers`)).status, 200);
-  await new Promise((r) => setTimeout(r, 20));
-  assert.deepEqual(calls, ['unl', 'unl']);
-});
-
-const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r('HUNG'), ms))]);
-
-test('extract route: a hung Zotero in the link step times out quietly; the next extraction is not 409', async (t) => {
-  let fetches = 0;
-  const fetchImpl = () => { fetches += 1; return new Promise(() => {}); };
-  const extractFile = async ({ cfg, file, id }) => {
-    await fs.mkdir(path.join(cfg.outputDir, id), { recursive: true });
-    await fs.writeFile(path.join(cfg.outputDir, id, 'source.json'), JSON.stringify({ id, meta: { title: 'T', doi: '10.1/x' }, pdf: { path: file, md5: 'm' }, pages: [], sentences: {} }));
-    return { id, source: {} };
-  };
-  const { post, listed } = await extractServer(t, { extractFile, fetchImpl, zoteroTimeoutMs: 50, linkCooldownMs: 3_600_000 });
-  const id = (await listed()).id;
-  const first = await within(post({ id }), 3000);
-  assert.notEqual(first, 'HUNG');
-  assert.equal(first.status, 200);
-  assert.ok(fetches >= 1);
-  const second = await within(post({ id }), 3000);
-  assert.notEqual(second, 'HUNG');
-  assert.equal(second.status, 200);
-});
-
-test('paper list: a hung Zotero does not wedge background linking', async (t) => {
-  let fetches = 0;
-  const fetchImpl = () => { fetches += 1; return new Promise(() => {}); };
-  const base = await linkServer(t, { fetchImpl, zoteroTimeoutMs: 50, linkCooldownMs: 0 });
-  assert.equal((await fetch(`${base}/api/papers`)).status, 200);
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(fetches, 1);
-  assert.equal((await fetch(`${base}/api/papers`)).status, 200);
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal(fetches, 2);
+test('removed folder routes are gone (404)', async (t) => {
+  const ctx = await zoteroAddServer(t);
+  const send = (method, p, body) => fetch(ctx.b + p, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await send('PUT', '/api/library/folders', { folders: [] })).status, 404);
+  assert.equal((await fetch(`${ctx.b}/api/library/folders`)).status, 404);
+  assert.equal((await send('POST', '/api/library/extract', { id: 'x' })).status, 404);
+  assert.equal((await fetch(`${ctx.b}/api/obsidian/notes`)).status, 404);
 });
 
 test('agents API: list with selection, default first available, PUT validation and 415', async (t) => {
@@ -779,17 +718,17 @@ test('agents API: list with selection, default first available, PUT validation a
   assert.equal((await pj({ agent: 'claude' })).status, 200);
   assert.equal((await (await fetch(`${b}/api/agents`)).json()).selected, 'claude');
   assert.equal((await fetch(`${b}/api/agents`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 405);
-  // folders PUT keeps the agent
-  const f = await fetch(`${b}/api/library/folders`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ folders: [tmp] }) });
+  // Obsidian settings PUT keeps the agent
+  const f = await fetch(`${b}/api/obsidian/settings`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ vault: tmp }) });
   assert.equal(f.status, 200);
   assert.equal(JSON.parse(await fs.readFile(path.join(dataDir, 'settings.json'), 'utf8')).agent, 'claude');
-  // a saved selection that became unavailable falls back to the first available tool
-  await fs.writeFile(path.join(dataDir, 'settings.json'), JSON.stringify({ folders: [], agent: 'codex' }));
+  // a saved selection that became unavailable falls back to the first available tool (an old `folders` key is ignored)
+  await fs.writeFile(path.join(dataDir, 'settings.json'), JSON.stringify({ folders: ['/gone'], agent: 'codex' }));
   assert.equal((await (await fetch(`${b}/api/agents`)).json()).selected, 'claude');
 });
 
 // ---- digest job API ----
-async function digestServer(t, { runs = [], agents, extractFile, md5File, d1Pdf, home: homeDir } = {}) {
+async function digestServer(t, { runs = [], agents, home: homeDir } = {}) {
   const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'pr-dj-')));
   const root = path.join(tmp, 'pdfs');
   const dataDir = path.join(tmp, 'data');
@@ -800,8 +739,7 @@ async function digestServer(t, { runs = [], agents, extractFile, md5File, d1Pdf,
   await fs.mkdir(path.join(out, 'd1'), { recursive: true });
   await fs.mkdir(path.join(examples, 'ex1'), { recursive: true });
   await fs.writeFile(path.join(root, 'a.pdf'), Buffer.from('%PDF-1.1\n%%EOF\n'));
-  await fs.writeFile(path.join(dataDir, 'settings.json'), JSON.stringify({ folders: [root] }));
-  const src = { id: 'd1', meta: { title: 'D' }, pages: [{ page: 1 }], sentences: { 'p1-s1': { text: 'a', page: 1 } }, ...(d1Pdf ? { pdf: d1Pdf } : {}) };
+  const src = { id: 'd1', meta: { title: 'D' }, pages: [{ page: 1 }], sentences: { 'p1-s1': { text: 'a', page: 1 } }, pdf: { path: path.join(root, 'a.pdf') } };
   await fs.writeFile(path.join(out, 'd1', 'source.json'), JSON.stringify(src));
   await fs.writeFile(path.join(examples, 'ex1', 'source.json'), JSON.stringify({ ...src, id: 'ex1' }));
   const calls = [];
@@ -814,7 +752,7 @@ async function digestServer(t, { runs = [], agents, extractFile, md5File, d1Pdf,
   };
   const detectAgents = async () => agents ?? [{ id: 'codex', name: 'Codex', available: true }, { id: 'claude', name: 'Claude Code', available: false }];
   const s = createServer({ outputDir: out, dataDir, reader: { port: 0 }, zotero: { baseUrl: 'http://127.0.0.1:1' } },
-    { examplesDir: examples, detectAgents, runAgent, extractFile, home: homeDir ?? path.join(tmp, 'home'), env: {}, ...(md5File ? { md5File } : {}) });
+    { examplesDir: examples, detectAgents, runAgent, home: homeDir ?? path.join(tmp, 'home'), env: {} });
   await new Promise((r) => s.listen(0, '127.0.0.1', r));
   t.after(async () => { s.close(); await s.digestJobs?.shutdown(); await fs.rm(tmp, { recursive: true, force: true }); });
   const b = `http://127.0.0.1:${s.address().port}`;
@@ -903,119 +841,6 @@ test('digest API: no available tool → 400 with install hint', async (t) => {
   const r = await ctx.jpost('/api/papers/d1/digest');
   assert.equal(r.status, 400);
   assert.equal((await r.json()).error, '쓸 수 있는 AI 도구가 없습니다. Claude Code 또는 Codex 중 하나를 설치하고 로그인하세요.');
-});
-
-test('digest API: folder PDF is extracted first and shares the extraction busy flag', async (t) => {
-  let release;
-  const gate = new Promise((r) => { release = r; });
-  const extractFile = async ({ cfg, id }) => {
-    await gate;
-    await fs.mkdir(path.join(cfg.outputDir, id), { recursive: true });
-    await fs.writeFile(path.join(cfg.outputDir, id, 'source.json'), JSON.stringify({ id, meta: { title: 'P' }, pages: [{ page: 1 }], sentences: { 'p1-s1': { text: 'a', page: 1 } } }));
-    return { id, source: {} };
-  };
-  let pdfId;
-  const ctx = await digestServer(t, { extractFile, runs: [async (w) => { await fs.writeFile(path.join(w, 'digest.json'), JSON.stringify(goodDigest(pdfId))); return { code: 0 }; }] });
-  pdfId = (await (await fetch(`${ctx.b}/api/papers`)).json()).papers.find((p) => p.state === 'pdf').id;
-  const r = await ctx.jpost(`/api/papers/${encodeURIComponent(pdfId)}/digest`);
-  assert.equal(r.status, 202);
-  assert.equal((await r.json()).state, 'extracting');
-  await new Promise((res) => setTimeout(res, 30));
-  const manual = await ctx.jpost('/api/library/extract', { id: pdfId });
-  assert.equal(manual.status, 409);
-  release();
-  const done = await ctx.settle(encodeURIComponent(pdfId));
-  assert.equal(done.state, 'done', done.message);
-  assert.equal(JSON.parse(await fs.readFile(path.join(ctx.out, pdfId, 'digest.json'), 'utf8')).paperId, pdfId);
-});
-
-// ---- duplicate PDFs (same MD5) ----
-test('paper list shows one bundle per PDF md5 (digest > Zotero > oldest) and hides matching folder files', async (t) => {
-  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'pr-dup-')));
-  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
-  const out = path.join(tmp, 'out');
-  const root = path.join(tmp, 'pdfs');
-  const dataDir = path.join(tmp, 'data');
-  await fs.mkdir(root, { recursive: true });
-  await fs.mkdir(dataDir, { recursive: true });
-  await fs.writeFile(path.join(root, '2501.06706v1.pdf'), Buffer.from('%PDF-1.1\n%%EOF\n'));
-  await fs.writeFile(path.join(dataDir, 'settings.json'), JSON.stringify({ folders: [root] }));
-  const mk = async (id, { md5, zotero, digest, mtime }) => {
-    await fs.mkdir(path.join(out, id), { recursive: true });
-    const f = path.join(out, id, 'source.json');
-    await fs.writeFile(f, JSON.stringify({ id, meta: { title: id }, pages: [], sentences: {}, pdf: { md5 }, ...(zotero ? { zotero: { itemKey: 'K', attachmentKey: 'A' } } : {}) }));
-    if (digest) await fs.writeFile(path.join(out, id, 'digest.json'), JSON.stringify({ version: 1, paperId: id, cards: [] }));
-    if (mtime) await fs.utimes(f, mtime, mtime);
-  };
-  await mk('a1', { md5: 'M1', zotero: true });
-  await mk('a2', { md5: 'M1', digest: true });
-  await mk('b2', { md5: 'M2', mtime: new Date('2024-01-01') });
-  await mk('b1', { md5: 'M2', mtime: new Date('2020-01-01') });
-  await mk('c1', { md5: 'M3', zotero: true });
-  await mk('c2', { md5: 'M3' });
-  await mk('solo', { md5: 'M4' });
-  const s = createServer({ outputDir: out, dataDir, reader: { port: 0 }, zotero: { baseUrl: 'http://127.0.0.1:1' } },
-    { examplesDir: path.join(tmp, 'none'), md5File: async () => 'M1', linkCooldownMs: 3_600_000 });
-  await new Promise((r) => s.listen(0, '127.0.0.1', r));
-  t.after(() => s.close());
-  const list = async () => (await (await fetch(`http://127.0.0.1:${s.address().port}/api/papers`)).json());
-  let body = await list();
-  for (let i = 0; i < 200 && (body.hashing?.done ?? 0) < 1; i += 1) { await new Promise((r) => setTimeout(r, 5)); body = await list(); }
-  assert.deepEqual(body.papers.map((p) => p.id).sort(), ['a2', 'b1', 'c1', 'solo']);
-  assert.ok(!body.papers.some((p) => p.state === 'pdf'));
-  for (const id of ['a1', 'a2', 'b1', 'b2', 'c1', 'c2']) assert.ok((await fs.stat(path.join(out, id, 'source.json'))).isFile());
-});
-
-test('extract route: identical file (same md5, hashed now) is merged into the existing bundle, no new dir', async (t) => {
-  let calls = 0;
-  const extractFile = async () => { calls += 1; return {}; };
-  let hashes = 0;
-  const ctx = await extractServer(t, { extractFile, md5File: async () => { hashes += 1; return 'SAME'; } });
-  await fs.mkdir(path.join(ctx.out, 'zot1'));
-  await fs.writeFile(path.join(ctx.out, 'zot1', 'source.json'), JSON.stringify({ id: 'zot1', pages: [], sentences: {}, pdf: { md5: 'SAME', path: '/elsewhere/a.pdf' }, zotero: { itemKey: 'K' } }));
-  const root = path.dirname(ctx.pdfFile);
-  const id = folderPaperId(root, 'one paper.pdf', 'one paper.pdf');
-  const res = await ctx.post({ id });
-  assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { id: 'zot1', state: 'extracted', merged: true });
-  assert.equal(calls, 0);
-  assert.ok(hashes >= 1);
-  assert.deepEqual(await fs.readdir(ctx.out), ['zot1']);
-});
-
-test('extract route: same realpath (NFD-stored path) is merged even with a different md5; different file extracts', async (t) => {
-  let calls = 0;
-  const extractFile = async ({ cfg, id }) => { calls += 1; await fs.mkdir(path.join(cfg.outputDir, id), { recursive: true }); return {}; };
-  const ctx = await extractServer(t, { extractFile, md5File: async () => 'NEW' });
-  const id = folderPaperId(path.dirname(ctx.pdfFile), 'one paper.pdf', 'one paper.pdf');
-  await fs.mkdir(path.join(ctx.out, 'old1'));
-  await fs.writeFile(path.join(ctx.out, 'old1', 'source.json'), JSON.stringify({ id: 'old1', pages: [], sentences: {}, pdf: { md5: 'OLD', path: ctx.pdfFile.normalize('NFD') } }));
-  await fs.writeFile(path.join(ctx.out, 'old1', 'digest.json'), '{}');
-  assert.deepEqual(await (await ctx.post({ id })).json(), { id: 'old1', state: 'digest', merged: true });
-  assert.equal(calls, 0);
-  await fs.rm(path.join(ctx.out, 'old1'), { recursive: true });
-  assert.equal((await ctx.post({ id })).status, 200);
-  assert.equal(calls, 1);
-});
-
-test('digest API: folder PDF identical to an existing paper runs on that paper, no extraction', async (t) => {
-  let extracted = 0;
-  const ctx = await digestServer(t, {
-    md5File: async () => 'DUP',
-    d1Pdf: { md5: 'DUP' },
-    extractFile: async () => { extracted += 1; return {}; },
-    runs: [async (w) => { await fs.writeFile(path.join(w, 'digest.json'), JSON.stringify(goodDigest('d1'))); return { code: 0 }; }],
-  });
-  const id = folderPaperId(ctx.root, 'a.pdf', 'a.pdf');
-  const r = await ctx.jpost(`/api/papers/${id}/digest`);
-  assert.equal(r.status, 202);
-  const done = await ctx.settle(id);
-  assert.equal(done.state, 'done', done.message);
-  assert.equal(done.paperId, 'd1');
-  assert.equal(extracted, 0);
-  assert.equal((await ctx.job('d1')).state, 'done');
-  assert.deepEqual(JSON.parse(await fs.readFile(path.join(ctx.out, 'd1', 'digest.json'), 'utf8')), goodDigest('d1'));
-  assert.deepEqual((await fs.readdir(ctx.out)).sort(), ['d1']);
 });
 
 test('agents API: the model a digest run reported shows as lastModel', async (t) => {
@@ -1110,14 +935,12 @@ test('obsidian API: settings validation, note list, export to the vault (never o
   const ex = path.join(tmp, 'examples');
   const vault = path.join(tmp, 'vault');
   await fs.mkdir(path.join(vault, 'Notes'), { recursive: true });
-  await fs.mkdir(path.join(vault, '.obsidian'), { recursive: true });
-  await fs.writeFile(path.join(vault, 'Notes', '연구 주제.md'), '# 연구 주제\n## 축 A\n');
-  await fs.writeFile(path.join(vault, '.obsidian', 'x.md'), '');
   await fs.mkdir(path.join(out, 'z1'), { recursive: true });
   await fs.mkdir(path.join(out, 'f1'), { recursive: true });
   await fs.mkdir(path.join(ex, 'e1'), { recursive: true });
   await fs.writeFile(path.join(out, 'z1', 'source.json'), JSON.stringify({ ...source, id: 'z1' }));
   await fs.writeFile(path.join(out, 'z1', 'digest.json'), JSON.stringify(fullDigest({ paperId: 'z1' })));
+  // cardMemos / connections.json: left by removed features, ignored by the export
   await fs.writeFile(path.join(out, 'z1', 'notes.json'), JSON.stringify({ highlights: [{ id: 'h1', sentenceIds: ['p1-s2'], color: '#ff6666', comment: '중요' }], cardMemos: { c1: '메모' } }));
   await fs.writeFile(path.join(out, 'z1', 'connections.json'), JSON.stringify({ version: 1, items: [{ id: 'k1', target: '축 A', text: '연결.', evidence: ['p1-s1'] }] }));
   await fs.writeFile(path.join(out, 'f1', 'source.json'), JSON.stringify({ ...source, id: 'f1', zotero: undefined }));
@@ -1130,22 +953,20 @@ test('obsidian API: settings validation, note list, export to the vault (never o
   const send = (method, p, body, headers = { 'content-type': 'application/json' }) => fetch(b + p, { method, headers, body: JSON.stringify(body) });
 
   // nothing set yet
-  assert.deepEqual(await (await fetch(`${b}/api/obsidian/settings`)).json(), { vault: '', folder: 'Papers', summaryFolder: 'Summaries', researchNote: null, vaultOk: false });
+  assert.deepEqual(await (await fetch(`${b}/api/obsidian/settings`)).json(), { vault: '', folder: 'Papers', summaryFolder: 'Summaries', vaultOk: false });
   const unset = await send('POST', '/api/papers/z1/obsidian', {});
   assert.equal(unset.status, 400);
   assert.equal((await unset.json()).error, 'Obsidian 설정에서 vault 폴더를 먼저 지정하세요.');
-  assert.equal((await fetch(`${b}/api/obsidian/notes`)).status, 400);
 
   // PUT validation + 415 guard
   assert.equal((await send('PUT', '/api/obsidian/settings', { vault }, { 'content-type': 'text/plain' })).status, 415);
   assert.equal((await send('PUT', '/api/obsidian/settings', { vault, folder: '../x' })).status, 400);
   assert.equal((await send('PUT', '/api/obsidian/settings', { vault, summaryFolder: '../x' })).status, 400);
-  assert.equal((await send('PUT', '/api/obsidian/settings', { vault, researchNote: 'Notes/없음.md' })).status, 400);
-  const ok = await send('PUT', '/api/obsidian/settings', { vault, researchNote: 'Notes/연구 주제.md' });
+  // an old client still sending researchNote: ignored, not stored
+  const ok = await send('PUT', '/api/obsidian/settings', { vault, researchNote: 'Notes/없음.md' });
   assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { vault, folder: 'Papers', summaryFolder: 'Summaries', researchNote: 'Notes/연구 주제.md', vaultOk: true });
-
-  assert.deepEqual(await (await fetch(`${b}/api/obsidian/notes`)).json(), { notes: ['Notes/연구 주제.md'], truncated: false });
+  assert.deepEqual(await ok.json(), { vault, folder: 'Papers', summaryFolder: 'Summaries', vaultOk: true });
+  assert.ok(!('researchNote' in JSON.parse(await fs.readFile(path.join(dataDir, 'settings.json'), 'utf8')).obsidian));
 
   // export: Zotero paper
   assert.equal((await send('POST', '/api/papers/z1/obsidian', {}, { 'content-type': 'text/plain' })).status, 415);
@@ -1153,20 +974,18 @@ test('obsidian API: settings validation, note list, export to the vault (never o
   const r = await send('POST', '/api/papers/z1/obsidian', {});
   assert.equal(r.status, 200);
   assert.deepEqual(await r.json(), { paperNote: 'Papers/T1.md', summaryNote: 'Summaries/T1 요약.md' });
-  // paper and summary notes never show up as research-note candidates
-  assert.deepEqual(await (await fetch(`${b}/api/obsidian/notes`)).json(), { notes: ['Notes/연구 주제.md'], truncated: false });
   const pfile = path.join(vault, 'Papers/T1.md');
   const file = path.join(vault, 'Summaries/T1 요약.md');
   const ptext = await fs.readFile(pfile, 'utf8');
   assert.ok(ptext.includes('summary: "[[T1 요약]]"'));
   assert.ok(ptext.includes('> [!paper-red] 🔴 멈춰서 생각 · p.1\n> b\n>\n> **내 메모:** 중요'));
-  assert.ok(ptext.includes('- **q** — 메모'));
+  assert.ok(!ptext.includes('메모\n') && !ptext.includes('카드에 단 메모'), ptext);
   assert.ok(!ptext.includes('AI 연결점') && !ptext.includes('## 카드 요약'));
   assert.ok(ptext.endsWith('## 내 생각\n\n'));
   const text = await fs.readFile(file, 'utf8');
   assert.ok(text.includes('paper: "[[T1]]"'));
   assert.ok(text.includes('키워드: [[AIOps]] · [[LLM agent]] · [[benchmark]]'));
-  assert.ok(text.includes('AI 연결점 — [[연구 주제#축 A]]'));
+  assert.ok(!text.includes('연결 메모') && !text.includes('AI 연결점'), text);
   assert.ok(!text.includes('내 메모') && !text.includes('## 내 생각'));
   // re-send (e.g. after regenerating the summary) keeps what I wrote in both notes
   await fs.writeFile(pfile, `${ptext.replace('tags: [paper]\n', 'tags: [paper]\nstatus: reading\n')}내 글\n`);
@@ -1178,20 +997,6 @@ test('obsidian API: settings validation, note list, export to the vault (never o
   const resent = await fs.readFile(file, 'utf8');
   assert.ok(resent.includes('키워드: [[GPU]] · [[Kubernetes]] · [[AIOps]]') && resent.endsWith('요약 밖 메모\n'), resent);
   assert.ok(resent.includes('keywords: ["GPU", "Kubernetes", "AIOps"]\n'), resent);
-  // connections keep pointing at the note they were made with, even after the setting changes
-  await fs.writeFile(path.join(out, 'z1', 'connections.json'), JSON.stringify({ version: 1, researchNote: 'Notes/연구 주제.md', items: [{ id: 'k1', target: '축 A', text: '연결.', evidence: ['p1-s1'] }] }));
-  await fs.writeFile(path.join(vault, 'Notes', 'Other.md'), '# Other\n## 관심 영역\n');
-  assert.equal((await send('PUT', '/api/obsidian/settings', { vault, folder: 'Papers', researchNote: 'Notes/Other.md' })).status, 200);
-  assert.equal((await send('POST', '/api/papers/z1/obsidian', {})).status, 200);
-  const switched = await fs.readFile(file, 'utf8');
-  assert.ok(switched.includes('AI 연결점 — [[연구 주제#축 A]]'), switched);
-  assert.ok(!switched.includes('Other#') && !switched.includes('제목을 찾지 못함'), switched);
-  // stored note gone: keep the name, flag the item
-  await fs.rename(path.join(vault, 'Notes', '연구 주제.md'), path.join(vault, 'Notes', '이동.md'));
-  assert.equal((await send('POST', '/api/papers/z1/obsidian', {})).status, 200);
-  const moved = await fs.readFile(file, 'utf8');
-  assert.ok(moved.includes('AI 연결점 — 축 A (연구 노트에서 제목을 찾지 못함)'), moved);
-  assert.ok(!moved.includes('Other#'), moved);
   // broken markers in the summary note → 409 naming it, neither note touched
   const pBefore = await fs.readFile(pfile, 'utf8');
   await fs.writeFile(file, '---\ncitekey: "z1"\n---\nbroken');
@@ -1208,7 +1013,7 @@ test('obsidian API: settings validation, note list, export to the vault (never o
   await fs.rm(path.join(vault, 'Papers/T1 (z1).md'));
   await fs.rm(path.join(vault, 'Summaries/T1 (z1) 요약.md'));
 
-  // unreadable notes.json / connections.json → 500, vault file untouched (missing files are fine: see f1 below)
+  // unreadable notes.json → 500, vault file untouched (a missing file is fine: see f1 below)
   await fs.writeFile(file, `${text}`);
   const notesFile = path.join(out, 'z1', 'notes.json');
   const goodNotes = await fs.readFile(notesFile, 'utf8');
@@ -1218,17 +1023,11 @@ test('obsidian API: settings validation, note list, export to the vault (never o
   assert.equal((await badNotes.json()).error, '메모 파일을 읽지 못해 보내지 않았습니다.');
   assert.equal(await fs.readFile(file, 'utf8'), text);
   await fs.writeFile(notesFile, goodNotes);
-  const connFile = path.join(out, 'z1', 'connections.json');
-  await fs.writeFile(connFile, '{broken');
-  const badConn = await send('POST', '/api/papers/z1/obsidian', {});
-  assert.equal(badConn.status, 500);
-  assert.equal((await badConn.json()).error, '연결 메모 파일을 읽지 못해 보내지 않았습니다.');
-  assert.equal(await fs.readFile(file, 'utf8'), text);
-  await fs.rm(connFile);
+  // an unreadable connections.json (removed feature) does not matter
+  await fs.writeFile(path.join(out, 'z1', 'connections.json'), '{broken');
   assert.equal((await send('POST', '/api/papers/z1/obsidian', {})).status, 200);
-  assert.ok((await fs.readFile(file, 'utf8')).includes('연결 메모를 아직 만들지 않았습니다.'));
 
-  // folder paper without Zotero and without digest → paper note only; example paper.
+  // paper without Zotero and without digest → paper note only; example paper.
   // Both have z1's title "T1", whose notes belong to z1 → their notes are named "T1 (<id>)".
   assert.deepEqual(await (await send('POST', '/api/papers/f1/obsidian', {})).json(), { paperNote: 'Papers/T1 (f1).md', summaryNote: null });
   const f1 = await fs.readFile(path.join(vault, 'Papers/T1 (f1).md'), 'utf8');
@@ -1236,9 +1035,8 @@ test('obsidian API: settings validation, note list, export to the vault (never o
   await assert.rejects(fs.access(path.join(vault, 'Summaries/T1 (f1) 요약.md')));
   assert.ok((await fs.readFile(pfile, 'utf8')).includes('citekey: "z1"')); // z1's note untouched
   // a custom summary folder is used for the next export
-  assert.equal((await send('PUT', '/api/obsidian/settings', { vault, folder: 'Papers', summaryFolder: 'AI/Sum', researchNote: null })).status, 200);
+  assert.equal((await send('PUT', '/api/obsidian/settings', { vault, folder: 'Papers', summaryFolder: 'AI/Sum' })).status, 200);
   assert.deepEqual(await (await send('POST', '/api/papers/e1/obsidian', {})).json(), { paperNote: 'Papers/T1 (e1).md', summaryNote: 'AI/Sum/T1 (e1) 요약.md' });
-  assert.deepEqual(await (await fetch(`${b}/api/obsidian/notes`)).json(), { notes: ['Notes/이동.md', 'Notes/Other.md', 'Summaries/T1 요약.md'].sort((x, y) => x.localeCompare(y)), truncated: false });
   assert.equal((await send('POST', '/api/papers/nope/obsidian', {})).status, 404);
 
   // vault gone → 400 without leaking the absolute path; other settings kept
@@ -1247,95 +1045,6 @@ test('obsidian API: settings validation, note list, export to the vault (never o
   assert.equal(gone.status, 400);
   assert.ok(!(await gone.text()).includes(tmp));
   assert.equal((await (await fetch(`${b}/api/obsidian/settings`)).json()).vaultOk, false);
-  // folders PUT keeps the obsidian settings
-  assert.equal((await send('PUT', '/api/library/folders', { folders: [] })).status, 200);
+  // an agent PUT keeps the obsidian settings
   assert.equal(JSON.parse(await fs.readFile(path.join(dataDir, 'settings.json'), 'utf8')).obsidian.vault, vault);
-});
-
-test('connections API: 400 without a research note, vault-only reads, 202 job, GET file, PUT/DELETE items', async (t) => {
-  const research = '# 연구 주제\n## 축 A\n';
-  const item = { target: '축 A', text: '논문은 a라고 밝힌다.', evidence: ['p1-s1'] };
-  const ctx = await digestServer(t, { runs: [async (w) => { await fs.writeFile(path.join(w, 'connections.json'), JSON.stringify({ version: 1, paperId: 'd1', items: [item, { ...item, text: '둘째' }] })); return { code: 0 }; }] });
-  const settings = path.join(ctx.dataDir, 'settings.json');
-  const setObsidian = async (obsidian) => fs.writeFile(settings, JSON.stringify({ folders: [ctx.root], obsidian }));
-  const send = (method, p, body, headers = { 'content-type': 'application/json' }) => fetch(ctx.b + p, { method, headers, body: JSON.stringify(body) });
-
-  assert.equal((await fetch(`${ctx.b}/api/papers/d1/connections-job`)).status, 404);
-  assert.deepEqual(await (await fetch(`${ctx.b}/api/papers/d1/connections`)).json(), { connections: null });
-  assert.equal((await ctx.jpost('/api/papers/d1/connections', {}, { 'content-type': 'text/plain' })).status, 415);
-  const unset = await ctx.jpost('/api/papers/d1/connections');
-  assert.equal(unset.status, 400);
-  assert.equal((await unset.json()).error, 'Obsidian 설정에서 연구 주제 노트를 먼저 고르세요.');
-
-  const vault = path.join(path.dirname(ctx.out), 'vault');
-  await fs.mkdir(path.join(vault, 'Notes'), { recursive: true });
-  await fs.writeFile(path.join(vault, 'Notes', '연구 주제.md'), research);
-  await fs.writeFile(path.join(path.dirname(ctx.out), 'outside.md'), '# 밖\n');
-  await fs.symlink(path.join(path.dirname(ctx.out), 'outside.md'), path.join(vault, 'Notes', 'link.md'));
-  await setObsidian({ vault, folder: 'Notes/Papers', researchNote: null });
-  assert.equal((await ctx.jpost('/api/papers/d1/connections')).status, 400);
-  for (const rel of ['../outside.md', 'Notes/link.md', 'Notes/없음.md']) {
-    await setObsidian({ vault, folder: 'Notes/Papers', researchNote: rel });
-    const r = await ctx.jpost('/api/papers/d1/connections');
-    assert.equal(r.status, 400, rel);
-    assert.ok(!(await r.json()).error.includes(vault));
-  }
-  assert.equal(ctx.calls.length, 0);
-
-  await setObsidian({ vault, folder: 'Notes/Papers', researchNote: 'Notes/연구 주제.md' });
-  assert.equal((await ctx.jpost('/api/papers/ghost/connections')).status, 404);
-  const res = await ctx.jpost('/api/papers/d1/connections');
-  assert.equal(res.status, 202);
-  const j = await res.json();
-  assert.equal(j.kind, 'connections');
-  assert.equal(j.maxAttempts, 2);
-  let done;
-  for (let i = 0; i < 400; i += 1) {
-    done = await (await fetch(`${ctx.b}/api/papers/d1/connections-job`)).json();
-    if (['done', 'failed', 'cancelled'].includes(done.state)) break;
-    await new Promise((r) => setTimeout(r, 5));
-  }
-  assert.equal(done.state, 'done', done.message);
-  assert.equal((await fetch(`${ctx.b}/api/papers/d1/digest-job`)).status, 404);
-  const { connections } = await (await fetch(`${ctx.b}/api/papers/d1/connections`)).json();
-  assert.equal(connections.researchNote, 'Notes/연구 주제.md');
-  assert.deepEqual(connections.items.map((x) => x.id), ['k1', 'k2']);
-  assert.equal(await fs.readFile(path.join(vault, 'Notes', '연구 주제.md'), 'utf8'), research);
-
-  // edit / delete
-  assert.equal((await send('PUT', '/api/papers/d1/connections/k1', { text: 'x' }, { 'content-type': 'text/plain' })).status, 415);
-  assert.equal((await send('PUT', '/api/papers/d1/connections/k1', { text: 'x'.repeat(301) })).status, 400);
-  assert.equal((await send('PUT', '/api/papers/d1/connections/k9', { text: 'x' })).status, 404);
-  const ed = await send('PUT', '/api/papers/d1/connections/k1', { text: '고친 설명' });
-  assert.equal(ed.status, 200);
-  assert.deepEqual((await ed.json()).connections.items[0], { id: 'k1', target: '축 A', text: '고친 설명', evidence: ['p1-s1'], edited: true });
-  const del = await fetch(`${ctx.b}/api/papers/d1/connections/k2`, { method: 'DELETE' });
-  assert.equal(del.status, 200);
-  assert.deepEqual((await del.json()).connections.items.map((x) => x.id), ['k1']);
-  assert.equal((await fetch(`${ctx.b}/api/papers/d1/connections/k2`, { method: 'DELETE' })).status, 404);
-  const stored = JSON.parse(await fs.readFile(path.join(ctx.out, 'd1', 'connections.json'), 'utf8'));
-  assert.deepEqual(stored.items.map((x) => x.text), ['고친 설명']);
-
-  // cancel route: nothing running → 404
-  assert.equal((await ctx.jpost('/api/papers/d1/connections-job/cancel')).status, 404);
-  assert.equal((await fetch(`${ctx.b}/api/papers/ghost/connections`)).status, 404);
-
-  // while a connections job runs (2nd run never finishes): PUT/DELETE → 409, file untouched; after cancel edits work
-  const before = await fs.readFile(path.join(ctx.out, 'd1', 'connections.json'), 'utf8');
-  assert.equal((await ctx.jpost('/api/papers/d1/connections')).status, 202);
-  for (let i = 0; i < 200 && ctx.calls.length < 2; i += 1) await new Promise((r) => setTimeout(r, 5));
-  const busyPut = await send('PUT', '/api/papers/d1/connections/k1', { text: '실행 중 수정' });
-  assert.equal(busyPut.status, 409);
-  assert.equal((await busyPut.json()).error, '연구 연결 메모를 만드는 중에는 고칠 수 없습니다. 끝난 뒤 다시 시도하세요.');
-  const busyDel = await fetch(`${ctx.b}/api/papers/d1/connections/k1`, { method: 'DELETE' });
-  assert.equal(busyDel.status, 409);
-  assert.equal(await fs.readFile(path.join(ctx.out, 'd1', 'connections.json'), 'utf8'), before);
-  assert.equal((await ctx.jpost('/api/papers/d1/connections-job/cancel')).status, 200);
-  for (let i = 0; i < 400; i += 1) {
-    if ((await (await fetch(`${ctx.b}/api/papers/d1/connections-job`)).json()).state === 'cancelled') break;
-    await new Promise((r) => setTimeout(r, 5));
-  }
-  const after = await send('PUT', '/api/papers/d1/connections/k1', { text: '끝난 뒤 수정' });
-  assert.equal(after.status, 200);
-  assert.equal((await after.json()).connections.items[0].text, '끝난 뒤 수정');
 });

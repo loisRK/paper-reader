@@ -1,7 +1,7 @@
 {
   "name": "paper-reader",
   "version": "0.1.0",
-  "description": "Search journal papers, extract Zotero PDFs, and read AI summaries in a local reader app.",
+  "description": "Extract Zotero PDFs and read AI summaries in a local reader app.",
   "type": "module",
   "license": "MIT",
   "private": true,
@@ -9,12 +9,10 @@
   "scripts": {
     "test": "node --test \"tests/*.test.mjs\"",
     "test:py": ".venv/bin/pytest -q tests/test_extract.py",
-    "search": "node src/search/run.mjs",
     "register": "node src/zotero/register-cli.mjs",
     "extract": "node src/digest/extract-cli.mjs",
     "check": "node src/digest/check-cli.mjs",
     "reader": "node src/reader/server.mjs",
-    "vendor:pdfjs": "node scripts/vendor-pdfjs.mjs",
-    "metrics:sjr": "node src/search/metrics.mjs --download"
+    "vendor:pdfjs": "node scripts/vendor-pdfjs.mjs"
   }
 }

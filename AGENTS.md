@@ -6,16 +6,9 @@
 - 설정은 `paper-reader.config.json`(없으면 기본값)입니다. `<outputDir>`는 설정의 `outputDir`(기본 `./digests`), `<port>`는 `reader.port`(기본 5173)입니다.
 - 사용자에게 보이는 문구는 한국어로 씁니다.
 
-## 1. 논문 검색 (paper-search)
+## 논문 요약 (paper-digest)
 
-1. `npm run search -- "<키워드>"`를 실행합니다. 출력 마지막 줄 `저장: <경로>`가 검색 결과 파일입니다.
-2. `prompts/search-summary.md`를 읽고 그 규칙대로 결과 파일의 `summaryKo`를 채웁니다.
-3. `prompts/search-summary.md`의 안내대로 섹션별 목록을 사용자에게 보여 줍니다.
-4. 사용자가 번호를 고르면 `npm run register -- <검색파일명> <번호…>`로 Zotero에 등록합니다. `<검색파일명>`은 `_search/` 안의 파일 이름(`.json` 생략 가능)입니다.
-
-## 2. 논문 요약 (paper-digest)
-
-1. `npm run extract -- <id>`를 실행합니다. `<id>`는 Zotero citekey 또는 itemKey이며(DOI도 가능), 결과는 `<outputDir>/<id>/source.json`입니다. DOI로 실행했다면 출력의 `저장:` 경로에 있는 폴더 이름(citekey 또는 itemKey)을 이후 단계의 `<id>`로 씁니다.
+1. `npm run extract -- <id>`를 실행합니다. `<id>`는 Zotero citekey 또는 itemKey이며(DOI도 가능), `zotero://select/…/items/<KEY>` 링크도 됩니다. 결과는 `<outputDir>/<id>/source.json`입니다. DOI로 실행했다면 출력의 `저장:` 경로에 있는 폴더 이름(citekey 또는 itemKey)을 이후 단계의 `<id>`로 씁니다.
 2. `prompts/digest.md`를 읽고 그 규칙대로 `<outputDir>/<id>/digest.json`을 작성합니다.
 3. `npm run check -- <id>`를 실행하고, 문제가 보고되면 고쳐서 통과할 때까지 반복합니다.
 4. 사용자에게 읽기 앱 주소 `http://127.0.0.1:<port>/#/paper/<id>`를 안내합니다. 서버가 떠 있지 않으면 `npm run reader`로 실행하라고 안내합니다.

@@ -2,94 +2,66 @@ import { el, clear, setChildren, progressBar } from './dom.js';
 import { jobView, lastLogLine, watchJob } from './digest.js';
 import { obsidianSection } from './obsidian.js';
 
-export const FOLDER_PREVIEW = 50;
-
 export function progressPercent(paper) {
   const total = paper?.cardsTotal ?? 0;
   return total > 0 ? Math.round(((paper.cardsRead ?? 0) / total) * 100) : 0;
 }
 
-// Pure: what a tile shows and offers. Only `state: 'pdf'` items get the extract action.
+// Pure: what a tile shows.
 export function tileState(paper) {
   const zotero = paper?.linked === true;
-  if (paper?.state === 'pdf') return { tag: 'PDF만 있음', tagClass: 'tag-pdf', action: 'extract', zotero };
-  if (paper?.state === 'digest') return { tag: '요약 있음', tagClass: 'tag-ok', action: 'open', zotero };
-  return { tag: '요약 대기', tagClass: 'tag-wait', action: 'open', zotero };
+  if (paper?.state === 'digest') return { tag: '요약 있음', tagClass: 'tag-ok', zotero };
+  return { tag: '요약 대기', tagClass: 'tag-wait', zotero };
 }
 
-// Pure: first FOLDER_PREVIEW items unless expanded.
-export function folderPreview(items, expanded) {
-  if (expanded || items.length <= FOLDER_PREVIEW) return { shown: items, hidden: 0 };
-  return { shown: items.slice(0, FOLDER_PREVIEW), hidden: items.length - FOLDER_PREVIEW };
-}
-
-// "PDF 확인 중 (n/m)" while the server is still computing MD5s in the background; null when done.
-export function hashingText(hashing) {
-  if (!hashing || !(hashing.total > 0) || hashing.done >= hashing.total) return null;
-  return `PDF 확인 중 (${hashing.done}/${hashing.total})`;
-}
-
-// Pure: everything a list row shows, for both bundles and folder PDFs.
+// Pure: everything a list row shows.
 export function rowModel(p) {
   const s = tileState(p);
-  const pdf = p?.state === 'pdf';
   const tags = [{ text: s.tag, class: s.tagClass }];
   if (s.zotero && !p.example) tags.push({ text: 'Zotero', class: 'tag-zotero', title: 'Zotero 항목과 연결됨' });
   if (p?.example) tags.push({ text: '예제', class: 'tag-example', title: '저장소에 포함된 공개 예제(CC BY) 논문' });
   const total = p?.cardsTotal ?? 0;
   return {
     title: p?.title || p?.id,
-    href: pdf ? null : `#/paper/${encodeURIComponent(p.id)}`,
-    meta: pdf ? (p.file ?? '') : [p.journal || '저널 정보 없음', p.date].filter(Boolean).join(' · '),
-    count: pdf ? null : (total > 0 ? `${p.cardsRead ?? 0}/${total} 카드` : '카드 없음'),
-    showBar: !pdf,
+    href: `#/paper/${encodeURIComponent(p.id)}`,
+    meta: [p.journal || '저널 정보 없음', p.date].filter(Boolean).join(' · '),
+    count: total > 0 ? `${p.cardsRead ?? 0}/${total} 카드` : '카드 없음',
     tags,
-    extract: s.action === 'extract',
-    digest: (pdf || p?.state === 'extracted') && !p?.example,
-    deletable: !pdf && !p?.example,
+    digest: p?.state === 'extracted' && !p?.example,
+    deletable: !p?.example,
   };
 }
 
 export const DELETE_WARNING = '이 논문의 요약·추출본·하이라이트·메모·읽기 진행률이 앱에서 지워지며 되돌릴 수 없습니다. Zotero 항목, PDF, Obsidian 노트는 그대로 남습니다.';
 
-// One table row (+ a hidden note row for failures). ctx: { onExtract, onDigest, onCancel, onDismiss, onDelete }.
-// cols: 4 for papers (제목·진행·상태·작업), 3 for folder PDFs (파일·상태·작업).
-// Returns { nodes, update(job) } — update() keeps the cancel button (and its focus) while a job runs.
-function paperRow(p, ctx, cols) {
+// One table row (+ a hidden note row for failures). ctx: { onDigest, onCancel, onDismiss, onDelete }.
+// Columns: 제목·진행·상태·작업. Returns { nodes, update(job) } — update() keeps the cancel button (and its focus) while a job runs.
+function paperRow(p, ctx) {
   const m = rowModel(p);
   const tr = el('tr', { class: 'paper-row', dataset: { id: p.id } });
   const logLine = el('span', { class: 'row-log', hidden: true });
-  const titleCell = el('td', { class: 'cell-title', 'data-label': cols === 4 ? '제목' : '파일' },
-    m.href
-      ? el('a', { class: 'row-title', href: m.href, title: m.title, text: m.title })
-      : el('span', { class: 'row-title', title: m.title, text: m.title }),
+  const titleCell = el('td', { class: 'cell-title', 'data-label': '제목' },
+    el('a', { class: 'row-title', href: m.href, title: m.title, text: m.title }),
     m.meta ? el('span', { class: 'row-meta', title: m.meta, text: m.meta }) : null,
     logLine,
   );
-  const progressCell = cols === 4
-    ? el('td', { class: 'cell-progress', 'data-label': '진행' },
-      el('div', { class: 'row-progress' },
-        m.showBar ? progressBar(p.cardsRead ?? 0, p.cardsTotal ?? 0, '읽은 카드 비율') : null,
-        el('span', { class: 'row-count', text: m.count }),
-      ))
-    : null;
+  const progressCell = el('td', { class: 'cell-progress', 'data-label': '진행' },
+    el('div', { class: 'row-progress' },
+      progressBar(p.cardsRead ?? 0, p.cardsTotal ?? 0, '읽은 카드 비율'),
+      el('span', { class: 'row-count', text: m.count }),
+    ));
   const tagCell = el('td', { class: 'cell-tags', 'data-label': '상태' },
     el('div', { class: 'row-tags' }, m.tags.map((t) => el('span', { class: `tag ${t.class}`, title: t.title, text: t.text }))));
   const actionsBox = el('div', { class: 'row-actions' });
   const actionCell = el('td', { class: 'cell-actions', 'data-label': '작업' }, actionsBox);
-  tr.append(...[titleCell, progressCell, tagCell, actionCell].filter(Boolean));
-  const noteCell = el('td', { colspan: cols });
+  tr.append(titleCell, progressCell, tagCell, actionCell);
+  const noteCell = el('td', { colspan: 4 });
   const noteTr = el('tr', { class: 'row-note', hidden: true }, noteCell);
 
   let status = null; // live status span while busy
   const idle = () => {
     status = null;
     const btns = [];
-    if (m.extract) {
-      const b = el('button', { type: 'button', class: 'btn btn-quiet btn-small extract-btn', text: '추출' });
-      b.addEventListener('click', () => ctx.onExtract(p, b));
-      btns.push(b);
-    }
     if (m.digest) {
       const b = el('button', { type: 'button', class: 'btn btn-small digest-btn', text: '요약 만들기' });
       b.addEventListener('click', () => ctx.onDigest(p, b));
@@ -154,62 +126,56 @@ function paperRow(p, ctx, cols) {
   return { nodes: [tr, noteTr], update };
 }
 
-function folderSection(folders, actions, hashing) {
-  const paths = folders.map((f) => f.path);
-  const save = async (next) => {
-    try {
-      await actions.saveFolders(next);
-      await actions.refreshList();
-      return true;
-    } catch (err) {
-      actions.toast(err.message);
-      return false;
-    }
-  };
+// Pure: the server's `{ key }` for what was typed (a citekey, an item key or a zotero://select link), or null.
+export function zoteroAddBody(value) {
+  const key = String(value ?? '').trim();
+  return key ? { key } : null;
+}
+
+// Pure: the toast after "Zotero에서 추가".
+export function zoteroAddMessage(r) {
+  return r?.existing ? `이미 추가된 논문입니다 (${r.id}).` : `추출했습니다 (${r?.id ?? ''}). 이제 요약을 만들 수 있습니다.`;
+}
+
+// "Zotero에서 추가": one Zotero item (citekey, item key or zotero://select link) → extracted paper.
+function zoteroSection(actions) {
   const input = el('input', {
-    type: 'text', class: 'folder-input', id: 'folder-path', name: 'folder',
-    placeholder: '/Users/me/Papers', autocomplete: 'off', spellcheck: 'false',
+    type: 'text', class: 'folder-input', id: 'zotero-key', name: 'zotero-key',
+    placeholder: 'citekey 또는 zotero://select/… 링크', autocomplete: 'off', spellcheck: 'false',
   });
   const addBtn = el('button', { type: 'submit', class: 'btn btn-small', text: '추가' });
-  const refreshBtn = el('button', { type: 'button', class: 'btn btn-quiet btn-small', text: '새로고침' });
-  refreshBtn.addEventListener('click', () => actions.refreshList());
+  const status = el('p', { class: 'folder-note', role: 'status', hidden: true });
   const form = el('form', { class: 'folder-form' },
-    el('label', { class: 'sr-only', for: 'folder-path', text: '폴더 경로' }),
-    input, addBtn, refreshBtn,
+    el('label', { class: 'sr-only', for: 'zotero-key', text: 'Zotero 항목' }),
+    input, addBtn,
   );
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const value = input.value.trim();
-    if (!value) { input.focus(); return; }
+    const body = zoteroAddBody(input.value);
+    if (!body) { input.focus(); return; }
     addBtn.disabled = true;
-    const ok = await save([...paths, value]);
-    if (!ok) { addBtn.disabled = false; input.focus(); }
+    input.disabled = true;
+    status.textContent = 'PDF를 추출하는 중… (1분쯤 걸릴 수 있습니다)';
+    status.hidden = false;
+    try {
+      const r = await actions.addFromZotero(body.key);
+      actions.toast(zoteroAddMessage(r));
+      input.value = '';
+      await actions.refreshList();
+    } catch (err) {
+      actions.toast(err.message);
+    } finally {
+      addBtn.disabled = false;
+      input.disabled = false;
+      status.hidden = true;
+      if (input.isConnected) input.focus();
+    }
   });
-
-  const rows = folders.map((f, i) => {
-    const remove = el('button', { type: 'button', class: 'btn btn-quiet btn-small', 'aria-label': `${f.path} 빼기`, text: '빼기' });
-    remove.addEventListener('click', async () => {
-      remove.disabled = true;
-      if (!(await save(paths.filter((_, j) => j !== i)))) remove.disabled = false;
-    });
-    return el('li', { class: f.ok ? 'folder-row' : 'folder-row folder-missing' },
-      el('div', { class: 'folder-text' },
-        el('span', { class: 'folder-path', text: f.path }),
-        f.ok
-          ? (f.message ? el('span', { class: 'folder-note', text: f.message }) : null)
-          : el('span', { class: 'folder-warn', text: '폴더를 찾을 수 없습니다' }),
-      ),
-      remove,
-    );
-  });
-
-  return el('section', { class: 'side-section', 'aria-labelledby': 'h-folders' },
-    el('h2', { class: 'side-label', id: 'h-folders', text: '논문 폴더' }),
-    rows.length
-      ? el('ul', { class: 'folder-list' }, rows)
-      : el('p', { class: 'side-empty', text: '논문 PDF를 모아 둔 폴더의 경로를 입력하세요.' }),
-    hashingText(hashing) ? el('p', { class: 'folder-note', role: 'status', text: hashingText(hashing) }) : null,
+  return el('section', { class: 'side-section', 'aria-labelledby': 'h-zotero-add' },
+    el('h2', { class: 'side-label', id: 'h-zotero-add', text: 'Zotero에서 추가' }),
+    el('p', { class: 'side-empty', text: 'Zotero 항목의 citekey, 항목 key 또는 zotero://select 링크를 넣으면 PDF를 추출합니다. Zotero가 켜져 있어야 합니다.' }),
     form,
+    status,
   );
 }
 
@@ -287,71 +253,21 @@ function agentPicker(actions) {
 }
 
 const PAPER_HEAD = ['제목', '진행', '상태', '작업'];
-const PDF_HEAD = ['파일', '상태', '작업'];
 
-function paperTable(items, head, rowFor, label) {
+function paperTable(items, rowFor) {
   return el('div', { class: 'table-wrap' },
-    el('table', { class: 'paper-table', 'aria-label': label },
-      el('thead', {}, el('tr', {}, head.map((h, i) => el('th', { scope: 'col', class: i === head.length - 1 ? 'th-actions' : null, text: h })))),
+    el('table', { class: 'paper-table', 'aria-label': '추출된 논문' },
+      el('thead', {}, el('tr', {}, PAPER_HEAD.map((h, i) => el('th', { scope: 'col', class: i === PAPER_HEAD.length - 1 ? 'th-actions' : null, text: h })))),
       el('tbody', {}, items.map((p) => rowFor(p).nodes)),
     ));
 }
 
-function pdfSection(pdfs, hasFolders, actions, rowFor, open) {
-  let expanded = false;
-  let busy = false;
-  const section = el('details', { class: 'pdf-section', open: open || null });
-  const body = el('div', { class: 'pdf-body' });
-
-  const onExtract = async (p, btn) => {
-    if (busy) return;
-    busy = true;
-    const buttons = [...section.querySelectorAll('.extract-btn')];
-    buttons.forEach((b) => { b.disabled = true; });
-    btn.textContent = '추출 중…';
-    btn.setAttribute('aria-busy', 'true');
-    try {
-      const r = await actions.extractPaper(p.id);
-      if (r?.merged) actions.toast('같은 PDF가 이미 있어 그 논문과 합쳤습니다.');
-      await actions.refreshList();
-    } catch (err) {
-      actions.toast(err.message);
-      btn.textContent = '추출';
-      btn.removeAttribute('aria-busy');
-      buttons.forEach((b) => { b.disabled = false; });
-    } finally {
-      busy = false;
-    }
-  };
-
-  const draw = () => {
-    const { shown, hidden } = folderPreview(pdfs, expanded);
-    let more = null;
-    if (hidden > 0) {
-      more = el('button', { type: 'button', class: 'btn btn-quiet more-btn', text: `더 보기 (${hidden}개)` });
-      more.addEventListener('click', () => { expanded = true; draw(); });
-    }
-    setChildren(body,
-      pdfs.length
-        ? paperTable(shown, PDF_HEAD, (p) => rowFor(p, onExtract, 3), '폴더의 PDF')
-        : el('p', { class: 'empty', text: hasFolders ? '아직 추출하지 않은 PDF가 없습니다.' : '왼쪽에서 폴더를 추가하면 그 안의 PDF가 여기에 보입니다.' }),
-      more,
-    );
-  };
-  section.append(el('summary', {}, el('span', { class: 'pdf-summary', text: `폴더의 PDF (${pdfs.length})` })), body);
-  draw();
-  return section;
-}
-
-// data: { papers: [...], folders: [{ path, ok, message? }], hashing?: { done, total }, searches: string[] }
-// actions (digest): agents(), selectAgent(id), startDigest(id), digestJob(id) → job|null,
-//   cancelDigest(id), digestTracker { ids, track, untrack }. Returns dispose().
+// data: { papers: [...], searches: string[] }
+// actions: addFromZotero(key), deletePaper(id), refreshList(), toast(msg); digest: agents(), selectAgent(id),
+//   startDigest(id), digestJob(id) → job|null, cancelDigest(id), digestTracker { ids, track, untrack }. Returns dispose().
 export function render(container, data, actions) {
   clear(container);
-  const all = data.papers ?? [];
-  const papers = all.filter((p) => p.state !== 'pdf');
-  const pdfs = all.filter((p) => p.state === 'pdf');
-  const folders = data.folders ?? [];
+  const papers = data.papers ?? [];
   const searches = data.searches ?? [];
 
   // ---- digest jobs: rows by paper id, one 2 s poller per tracked id while it runs ----
@@ -364,7 +280,6 @@ export function render(container, data, actions) {
   const showJob = (id, job) => {
     lastJobs.set(id, job);
     rows.get(id)?.update(job);
-    if (job?.paperId && job.paperId !== id) { lastJobs.set(job.paperId, job); rows.get(job.paperId)?.update(job); }
   };
   const watch = (id, seenBusy = false) => {
     if (disposed || !actions.digestJob) return;
@@ -434,8 +349,8 @@ export function render(container, data, actions) {
       return true;
     },
   };
-  const rowFor = (p, onExtract = () => {}, cols = 4) => {
-    const row = paperRow(p, { ...digestCtx, onExtract }, cols);
+  const rowFor = (p) => {
+    const row = paperRow(p, digestCtx);
     rows.set(p.id, row);
     if (lastJobs.has(p.id)) row.update(lastJobs.get(p.id));
     return row;
@@ -444,7 +359,7 @@ export function render(container, data, actions) {
   document.body.classList.add('home-mode');
   const sidebar = el('aside', { class: 'home-side', 'aria-label': '설정' },
     el('h1', { class: 'side-title', tabindex: -1, text: 'Paper Reader' }),
-    folderSection(folders, actions, data.hashing),
+    zoteroSection(actions),
     agentPicker(actions),
     obsidianSection(actions),
     el('section', { class: 'side-section', 'aria-labelledby': 'h-searches' },
@@ -452,7 +367,7 @@ export function render(container, data, actions) {
       searches.length
         ? el('ul', { class: 'side-links' }, searches.map((name) =>
           el('li', {}, el('a', { href: `#/search/${encodeURIComponent(name)}`, text: name }))))
-        : el('p', { class: 'side-empty', text: '저장된 검색 결과가 없습니다. npm run search로 검색하세요.' }),
+        : el('p', { class: 'side-empty', text: '저장된 검색 결과가 없습니다.' }),
     ),
   );
   const main = el('section', { class: 'home-main', 'aria-labelledby': 'h-papers' },
@@ -461,12 +376,11 @@ export function render(container, data, actions) {
       el('span', { class: 'main-count', text: `${papers.length}편` }),
     ),
     papers.length
-      ? paperTable(papers, PAPER_HEAD, (p) => rowFor(p), '추출된 논문')
+      ? paperTable(papers, rowFor)
       : el('div', { class: 'main-empty' },
         el('p', { text: '아직 추출된 논문이 없습니다.' }),
-        el('p', { class: 'muted', text: '왼쪽 "논문 폴더"에 PDF가 있는 폴더 경로를 추가한 뒤, 아래 "폴더의 PDF"에서 추출하거나 요약을 만드세요.' }),
+        el('p', { class: 'muted', text: '왼쪽 "Zotero에서 추가"에 Zotero 항목의 citekey나 링크를 넣어 PDF를 추출한 뒤 요약을 만드세요.' }),
       ),
-    pdfSection(pdfs, folders.length > 0, actions, rowFor, papers.length === 0),
   );
   container.append(el('div', { class: 'home' }, sidebar, main));
 

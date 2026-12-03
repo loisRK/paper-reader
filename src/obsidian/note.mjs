@@ -116,31 +116,6 @@ function quoteLines(sentences, sids, prefix) {
   return out.map((g) => `${prefix}"${joinSentences(sentences, g.sids)}" (p.${g.page})`);
 }
 
-/** Headings (#..######) of a Markdown note, outside frontmatter and code fences. */
-export function researchHeadings(markdown) {
-  const out = [];
-  const rows = str(markdown).replace(/\r\n?/g, '\n').split('\n');
-  let i = 0;
-  if (rows[0] === '---') {
-    const end = rows.indexOf('---', 1);
-    if (end > 0) i = end + 1;
-  }
-  let fence = null;
-  for (; i < rows.length; i += 1) {
-    const row = rows[i];
-    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(row);
-    if (f) {
-      if (!fence) fence = f[1][0];
-      else if (f[1][0] === fence) fence = null;
-      continue;
-    }
-    if (fence) continue;
-    const m = /^#{1,6}[ \t]+(.*?)[ \t]*(?:#+[ \t]*)?$/.exec(row);
-    if (m && m[1].trim()) out.push(m[1].trim());
-  }
-  return out;
-}
-
 // Characters write.mjs's sanitizeFileName drops, plus `%` (a `%%` would open an Obsidian comment inside a [[link]]).
 const NAME_DROP = /[/\\:*?"<>|#^[\]%\u0000-\u001f\u007f]/g;
 // A summary note's name is the base + " 요약", and write.mjs keeps at most 147 characters before ".md".
@@ -215,13 +190,13 @@ function yearOf(meta) {
 const zoteroLink = (source) => (source?.zotero?.itemKey ? `zotero://select/library/items/${encodeURIComponent(source.zotero.itemKey)}` : null);
 
 /**
- * Paper note: what I marked and wrote — highlights (app and Zotero), their memos and card memos.
+ * Paper note: what I marked and wrote — highlights (app and Zotero) and their memos.
  * No summary content. Builds frontmatter + the managed block (BEGIN…END), ending with "\n".
  * citekey: the Zotero citekey, or null for a paper not in Zotero (no [@…] citation, no Zotero link).
- * hasSummary: whether a summary note is written next to it (default: a digest exists).
+ * hasSummary: whether a summary note is written next to it.
  * names: note names from noteNames() (the server passes the disambiguated ones when needed).
  */
-export function buildPaperNote({ source, digest, notes, citekey, now, hasSummary = Boolean(digest), names = noteNames(source) }) {
+export function buildPaperNote({ source, notes, citekey, now, hasSummary = false, names = noteNames(source) }) {
   const sentences = sentencesOf(source);
   const id = source?.id ?? '';
   const meta = source?.meta ?? {};
@@ -281,40 +256,16 @@ export function buildPaperNote({ source, digest, notes, citekey, now, hasSummary
     }
     L.push('');
   }
-
-  L.push('## 카드에 단 메모');
-  const cards = Array.isArray(digest?.cards) ? digest.cards : [];
-  const memos = notes?.cardMemos && typeof notes.cardMemos === 'object' ? notes.cardMemos : {};
-  const memoIds = Object.keys(memos).filter((k) => str(memos[k]).trim());
-  const order = ['takeaway', ...cards.map((c) => c.id)];
-  // Memos whose card is gone (the summary was regenerated with new cards), as the paper view shows them.
-  const current = memoIds.filter((k) => order.includes(k)).sort((a, b) => order.indexOf(a) - order.indexOf(b));
-  const old = memoIds.filter((k) => !order.includes(k));
-  if (!current.length && !old.length) L.push('아직 없습니다.');
-  for (const k of current) {
-    const card = cards.find((c) => c.id === k);
-    const name = k === 'takeaway' ? '핵심' : inline(card?.question) || inline(k);
-    const [first, ...rest] = lines(memos[k]);
-    L.push(`- **${name}** — ${first}`, ...rest.map((r) => `  ${r}`));
-  }
-  if (old.length) {
-    if (current.length) L.push('');
-    L.push('### 이전 요약의 메모');
-    for (const k of old) {
-      const [first, ...rest] = lines(memos[k]);
-      L.push(`- ${first}`, ...rest.map((r) => `  ${r}`));
-    }
-  }
+  if (L.at(-1) === '') L.pop();
   L.push(END);
   return `${L.join('\n')}\n`;
 }
 
 /**
- * Summary note: what the AI made — takeaway, card summaries and research-connection notes — with keyword links.
+ * Summary note: what the AI made — takeaway and card summaries — with keyword links.
  * Builds frontmatter + the managed block (BEGIN…END), ending with "\n". Only for a paper with a digest.
- * researchHeadings: current headings of the research note, or null to skip the check.
  */
-export function buildSummaryNote({ source, digest, connections, researchNoteName, citekey, now, researchHeadings: headings = null, names = noteNames(source) }) {
+export function buildSummaryNote({ source, digest, citekey, now, names = noteNames(source) }) {
   const sentences = sentencesOf(source);
   const id = source?.id ?? '';
   const title = titleOf(source);
@@ -332,7 +283,7 @@ export function buildSummaryNote({ source, digest, connections, researchNoteName
   L.push(BEGIN, `# ${title} — 요약`);
   if (keywords.length) L.push(`키워드: ${keywords.map((k) => `[[${k}]]`).join(' · ')}`);
   L.push(`논문 노트: ${paperLink}${citekey ? ` · 인용 [@${citekey}]` : ''}`);
-  L.push('> [!info] AI가 논문 내용으로 정리한 요약입니다. 연구 연결 메모는 AI가 쓴 연결점이며 논문 내용이 아닙니다. 쪽 번호는 PDF 쪽 기준.');
+  L.push('> [!info] AI가 논문 내용으로 정리한 요약입니다. 쪽 번호는 PDF 쪽 기준.');
   L.push(`> 이 칸은 paper-reader에서 보낼 때마다 새로 씁니다(보낸 시각 ${at}).`, '');
 
   const tk = digest?.takeaway;
@@ -367,20 +318,6 @@ export function buildSummaryNote({ source, digest, connections, researchNoteName
     });
   }
 
-  L.push('## 연구 연결 메모 (AI가 쓴 연결점 · 논문 내용 아님)');
-  const items = Array.isArray(connections?.items) ? connections.items : [];
-  if (!items.length) {
-    L.push(Array.isArray(connections?.items) ? '연구 주제 노트와 이어지는 내용을 찾지 못했습니다.' : '연결 메모를 아직 만들지 않았습니다.');
-  }
-  const noteName = linkPart(researchNoteName ?? '');
-  for (const it of items) {
-    const target = inline(it?.target);
-    const found = !Array.isArray(headings) || headings.includes(str(it?.target).trim());
-    const where = !found ? `${target} (연구 노트에서 제목을 찾지 못함)`
-      : noteName ? `[[${noteName}#${linkPart(target)}]]` : target;
-    const ev = known(sentences, it?.evidence);
-    L.push(`> [!note] AI 연결점 — ${where}`, `> ${inline(it?.text)}`, ...quoteLines(sentences, ev, '> 근거: '), '');
-  }
   if (L.at(-1) === '') L.pop();
   L.push(END);
   return `${L.join('\n')}\n`;

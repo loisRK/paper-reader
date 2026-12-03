@@ -1,14 +1,12 @@
-// 논문 하나의 로컬 메모 <-> Zotero 양방향 동기화. GET /notes 폴링마다 한 번 호출된다.
+// 논문 하나의 로컬 하이라이트 <-> Zotero 주석 양방향 동기화. GET /notes 폴링마다 한 번 호출된다.
 // 규칙: authorize()는 절대 부르지 않는다(인가 창은 사용자가 직접 연다). 실패해도 로컬 기록과
 // pending op는 그대로 남는다. 내 태그(isMine)가 있고 key가 notes.json에 있는 항목만 고치거나 지운다.
-// 304 캐시는 notes.libraryVersion.{annotations, note} 목록별로 따로 두며, 이번 동기화에서
-// 우리가 쓴 것이 있으면 캐시를 믿지 않고 전체를 다시 받는다(우리 쓰기가 버전을 올렸으므로).
-import crypto from 'node:crypto';
+// 304 캐시는 notes.libraryVersion.annotations에 두며, 이번 동기화에서 우리가 쓴 것이 있으면
+// 캐시를 믿지 않고 전체를 다시 받는다(우리 쓰기가 버전을 올렸으므로).
 import { readNotes, writeNotes, readPending, writePending, withPaper, enqueue } from './store.mjs';
-import { toZoteroAnnotation, matchSentences, isMine, TAG } from '../zotero/annotations.mjs';
+import { toZoteroAnnotation, matchSentences, isMine } from '../zotero/annotations.mjs';
 
 const now = () => new Date().toISOString();
-const SKIP = Symbol('skip'); // handler result: keep the op queued, continue with the next one
 const TEXT_TYPES = new Set(['highlight', 'underline']);
 const STATUS_BY_CODE = {
   offline: 'offline',
@@ -18,32 +16,6 @@ const STATUS_BY_CODE = {
   'rate-limited': 'rate-limited',
   readonly: 'readonly',
 };
-
-const escapeHtml = (s) => String(s)
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-
-// Memos whose card is gone (the digest was regenerated with new card ids) follow under their own heading.
-export function noteHtml(cards, cardMemos) {
-  const list = Array.isArray(cards) ? cards : [];
-  const para = (text) => `<p>${escapeHtml(text).replace(/\r?\n/g, '<br>')}</p>`;
-  const filled = (text) => typeof text === 'string' && text.trim();
-  let html = '<h1>Paper Reader 메모</h1>';
-  list.forEach((card, i) => {
-    const text = cardMemos?.[card.id];
-    if (!filled(text)) return;
-    html += `<h2>${i + 1}. ${escapeHtml(card.question ?? '')}</h2>${para(text)}`;
-  });
-  const ids = new Set(list.map((c) => c?.id));
-  const old = Object.entries(cardMemos ?? {}).filter(([id, text]) => !ids.has(id) && filled(text));
-  if (old.length) html += `<h2>이전 요약의 메모</h2>${old.map(([, text]) => para(text)).join('')}`;
-  return html;
-}
-
-// note.sentHash: hash of the note HTML Zotero last had from us (detects edits made elsewhere).
-// Zotero's note editor may wrap the HTML in <div data-schema-version="N">…</div>.
-const unwrapNote = (html) => String(html ?? '').replace(/^<div data-schema-version="[^"]*">([\s\S]*)<\/div>$/, '$1');
-const hashNote = (html) => crypto.createHash('sha256').update(unwrapNote(html)).digest('hex');
 
 const dataOf = (item) => item?.data ?? item ?? {};
 const keyOf = (item) => item?.key ?? item?.data?.key;
@@ -90,7 +62,7 @@ function zoteroEntry(item, source) {
 }
 
 function makeSync(ctx) {
-  const { notes, pending, writer, source, cards, itemKey, attachmentKey } = ctx;
+  const { notes, pending, writer, source, attachmentKey } = ctx;
 
   const dropOp = (hid) => {
     pending.ops = pending.ops.filter((o) => !(o.op === 'upsert-highlight' && o.id === hid));
@@ -204,49 +176,6 @@ function makeSync(ctx) {
     notes.tombstones = notes.tombstones.filter((x) => x.id !== op.id);
   }
 
-  // Zotero-side note edit: flag it and adopt Zotero's version, so an explicit overwrite won't 412.
-  const markNoteConflict = (item) => {
-    notes.note.conflict ??= { at: now() };
-    notes.note.zoteroVersion = versionOf(item);
-  };
-
-  async function upsertNote() {
-    const n = notes.note;
-    const html = noteHtml(cards, notes.cardMemos);
-    if (n.zoteroKey) {
-      if (n.conflict) return SKIP; // waits for resolveNoteConflict
-      if (n.zoteroEdited) {
-        // User chose to keep Zotero's note: never write over it; ask again (banner).
-        n.conflict = { at: now() };
-        return SKIP;
-      }
-      const item = await writer.getItem(n.zoteroKey);
-      if (item) {
-        if (!isMine(item)) return;
-        if (versionOf(item) !== n.zoteroVersion) {
-          markNoteConflict(item);
-          return SKIP;
-        }
-        try {
-          n.zoteroVersion = await patch(n.zoteroKey, n.zoteroVersion, { note: html });
-          n.sentHash = hashNote(html);
-        } catch (err) {
-          if (!is412(err)) throw err;
-          const fresh = await writer.getItem(n.zoteroKey);
-          if (fresh) markNoteConflict(fresh);
-          return SKIP;
-        }
-        return;
-      }
-      notes.note = { zoteroKey: null, zoteroVersion: null }; // deleted in Zotero: start a new note
-    }
-    if (!Object.values(notes.cardMemos).some((t) => typeof t === 'string' && t.trim())) return;
-    const { key, version } = await create({
-      itemType: 'note', parentItem: itemKey, note: html, tags: [{ tag: TAG }],
-    });
-    notes.note = { zoteroKey: key, zoteroVersion: version, sentHash: hashNote(html) };
-  }
-
   // Server id changed. Two computers syncing one library share item keys, so look each stored
   // key up on the new server: there and mine → keep the key, adopt its version (and values, as
   // a pull would); missing → clear the key and queue a create. All lookups run before anything
@@ -258,7 +187,6 @@ function makeSync(ctx) {
     for (const h of notes.highlights) if (h.zoteroKey) hs.push([h, await lookup(h.zoteroKey)]);
     const ts = [];
     for (const t of notes.tombstones) ts.push([t, await lookup(t.zoteroKey)]);
-    const noteItem = await lookup(notes.note.zoteroKey);
 
     const queued = new Set(pending.ops.filter((o) => o.op === 'upsert-highlight').map((o) => o.id));
     for (const [h, item] of hs) {
@@ -298,28 +226,17 @@ function makeSync(ctx) {
       // Unchanged → delete with the new version; changed elsewhere → null forces the restore path.
       t.zoteroVersion = z.comment === ref.comment && z.color === ref.color ? versionOf(item) : null;
     }
-    const n = notes.note;
-    if (n.zoteroKey && !noteItem) {
-      notes.note = { zoteroKey: null, zoteroVersion: null };
-      if (Object.values(notes.cardMemos).some((t) => typeof t === 'string' && t.trim())) enqueue(pending, 'upsert-note');
-    } else if (noteItem) {
-      n.zoteroVersion = versionOf(noteItem);
-      if (isMine(noteItem)) {
-        const zh = hashNote(dataOf(noteItem).note);
-        if (zh === hashNote(noteHtml(cards, notes.cardMemos))) n.sentHash = zh;
-        else if (zh !== n.sentHash) n.conflict ??= { at: now() }; // edited elsewhere: like a pull
-      }
-    }
     for (const o of pending.ops) { delete o.error; delete o.failedAt; }
     notes.serverId = serverId;
-    notes.libraryVersion = { annotations: null, note: null };
+    notes.libraryVersion = { annotations: null };
     notes.zoteroAnnotations = [];
   }
 
-  const handlers = { 'upsert-highlight': upsertHighlight, 'delete-highlight': deleteHighlight, 'upsert-note': upsertNote };
+  // Ops of removed features (e.g. 'upsert-note' from card memos) have no handler and are dropped.
+  const handlers = { 'upsert-highlight': upsertHighlight, 'delete-highlight': deleteHighlight };
 
-  // Front to back; the first transient failure stops the flush and stays queued. Skipped ops
-  // (held conflicts, permanently failed ops marked { error, failedAt }) stay in place.
+  // Front to back; the first transient failure stops the flush and stays queued. Permanently failed
+  // ops (marked { error, failedAt }) are skipped and stay in place.
   // A failed op is retried only after enqueue() clears its mark (user edit) or a server change.
   async function flush() {
     let i = 0;
@@ -327,9 +244,8 @@ function makeSync(ctx) {
       const op = pending.ops[i];
       if (op.error) { i++; continue; }
       const handler = handlers[op.op];
-      let result;
       try {
-        if (handler) result = await handler(op);
+        if (handler) await handler(op);
       } catch (err) {
         if (err?.message === 'NEEDS_REEXTRACT') {
           return { status: 'connected', message: `원문을 다시 추출해야 Zotero에 보낼 수 있습니다: npm run extract -- ${ctx.id}` };
@@ -345,8 +261,7 @@ function makeSync(ctx) {
         }
         return { status: 'connected', message: `Zotero 동기화 실패: ${err?.message ?? err}` };
       }
-      if (result === SKIP) i++;
-      else pending.ops = pending.ops.filter((o) => o !== op);
+      pending.ops = pending.ops.filter((o) => o !== op);
       await ctx.save();
     }
     return { status: 'connected', message: null };
@@ -388,25 +303,10 @@ function makeSync(ctx) {
     if (Number.isFinite(res.libraryVersion)) notes.libraryVersion.annotations = res.libraryVersion;
   }
 
-  async function pullNote() {
-    const n = notes.note;
-    if (!n.zoteroKey) return;
-    const since = ctx.wrote ? undefined : (notes.libraryVersion.note ?? undefined);
-    const res = await writer.listChildren(itemKey, since, { itemType: 'note' });
-    if (res.notModified) return;
-    const item = (res.items ?? []).find((it) => keyOf(it) === n.zoteroKey) ?? (await writer.getItem(n.zoteroKey));
-    if (!item) {
-      notes.note = { zoteroKey: null, zoteroVersion: null }; // deleted in Zotero; memos stay local
-    } else if (versionOf(item) !== n.zoteroVersion) {
-      markNoteConflict(item); // upsert-note ops are held until the user resolves it
-    }
-    if (Number.isFinite(res.libraryVersion)) notes.libraryVersion.note = res.libraryVersion;
-  }
-
-  return { flush, pullAnnotations, pullNote, adoptServer };
+  return { flush, pullAnnotations, adoptServer };
 }
 
-async function runSync(outputDir, id, { source, cards, writer, serverInfo }) {
+async function runSync(outputDir, id, { source, writer, serverInfo }) {
   const notes = await readNotes(outputDir, id);
   const pending = await readPending(outputDir, id);
   const done = (status, message = null) => {
@@ -414,14 +314,14 @@ async function runSync(outputDir, id, { source, cards, writer, serverInfo }) {
     return { status, pending: pending.ops.length, message, failed: failed.length, failedMessage: failed[0]?.error ?? null };
   };
 
-  // Not linked to a Zotero item (folder PDF without a match): a quiet local-only state. Checked before
+  // Not linked to a Zotero item (a paper extracted without Zotero): a quiet local-only state. Checked before
   // the server so it never looks like an outage; queued ops stay until source.zotero appears.
   const { itemKey, attachmentKey } = source?.zotero ?? {};
   if (!itemKey || !attachmentKey) return done('local');
   if (!serverInfo?.running) return done('offline', serverInfo?.message ?? null);
 
   const ctx = {
-    id, notes, pending, writer, source, cards, itemKey, attachmentKey, wrote: false,
+    id, notes, pending, writer, source, itemKey, attachmentKey, wrote: false,
     save: async () => {
       await writeNotes(outputDir, id, notes);
       await writePending(outputDir, id, pending);
@@ -447,7 +347,6 @@ async function runSync(outputDir, id, { source, cards, writer, serverInfo }) {
   }
   try {
     await sync.pullAnnotations();
-    await sync.pullNote();
   } catch (err) {
     if (err?.code === 'offline' || err?.code === 'readonly') status = err.code;
     else message ??= `Zotero에서 가져오기 실패: ${err?.message ?? err}`;

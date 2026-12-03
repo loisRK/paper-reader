@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   BEGIN, END, MARKER_ERROR, USER_SECTION, buildPaperNote, buildSummaryNote, mergeManaged, noteNames, paperNoteFileName, summaryNoteFileName,
-  noteKeywords, researchHeadings, signalOf, PAPER_OWNED_KEYS, SUMMARY_OWNED_KEYS,
+  noteKeywords, signalOf, PAPER_OWNED_KEYS, SUMMARY_OWNED_KEYS,
 } from '../src/obsidian/note.mjs';
-import { writeNotes, noteOwners, sanitizeFileName, listVaultNotes } from '../src/obsidian/write.mjs';
+import { writeNotes, noteOwners, sanitizeFileName } from '../src/obsidian/write.mjs';
 import { validateObsidianSettings, DEFAULT_FOLDER, DEFAULT_SUMMARY_FOLDER } from '../src/obsidian/settings.mjs';
 import { readSettings, writeSettings } from '../src/library/settings.mjs';
 
@@ -54,13 +54,12 @@ const notes = {
     { id: 'h4', sentenceIds: ['p1-s2'], color: '#2ea8e5', comment: '' },
   ],
   zoteroAnnotations: [{ key: 'Z1', page: 2, sentenceIds: ['p2-s2'], text: 'Page two more.', comment: '저테로', color: '#a28ae5' }],
-  cardMemos: { c1: '카드 메모\n둘째 줄', takeaway: '핵심 메모', old9: '옛 요약에 단 메모', blank: '  ' },
+  // Left by the removed card-memo feature: never exported.
+  cardMemos: { c1: '카드 메모\n둘째 줄' },
 };
 
-const paper = (over = {}) => buildPaperNote({ source, digest, notes, citekey: source.id, now: NOW, ...over });
-const summary = (over = {}) => buildSummaryNote({
-  source, digest, connections: null, researchNoteName: '연구 주제', citekey: source.id, now: NOW, ...over,
-});
+const paper = (over = {}) => buildPaperNote({ source, notes, citekey: source.id, now: NOW, hasSummary: true, ...over });
+const summary = (over = {}) => buildSummaryNote({ source, digest, citekey: source.id, now: NOW, ...over });
 const between = (md, a, b) => md.slice(md.indexOf(a), b ? md.indexOf(b) : undefined);
 
 test('signalOf maps app colors to the vault stoplight', () => {
@@ -120,13 +119,13 @@ test('paper note: frontmatter and info callout with Zotero link and summary link
   assert.equal(md.split(END).length, 2);
 });
 
-test('paper note: no summary content (takeaway, cards, connections)', () => {
+test('paper note: no summary content (takeaway, cards) and no card memos', () => {
   const md = paper();
-  for (const s of ['## 핵심', '## 카드 요약', '핵심 문장이다', '답이다.', '42%', '연구 연결 메모', 'AI 연결점']) assert.ok(!md.includes(s), s);
+  for (const s of ['## 핵심', '## 카드 요약', '핵심 문장이다', '답이다.', '42%', '카드에 단 메모', '카드 메모']) assert.ok(!md.includes(s), s);
 });
 
 test('paper note: highlights with stoplight colors, sentence order, memos, Zotero annotations', () => {
-  const hl = between(paper(), '## 하이라이트', '## 카드에 단 메모');
+  const hl = between(paper(), '## 하이라이트', END);
   // page order: p1 red, p1 blue, p2 yellow, p2 zotero purple, p3 green
   const heads = [...hl.matchAll(/^> \[!(.+?)\] (.+)$/gm)].map((m) => `${m[1]} ${m[2]}`);
   assert.deepEqual(heads, [
@@ -141,32 +140,26 @@ test('paper note: highlights with stoplight colors, sentence order, memos, Zoter
   assert.ok(hl.includes('> [!quote] Purple · p.2 (Zotero)\n> Page two more.\n>\n> **내 메모:** 저테로\n'));
 });
 
-test('paper note: card memos by card order, then memos left from an earlier summary', () => {
-  const sec = between(paper(), '## 카드에 단 메모', END);
-  assert.equal(sec, '## 카드에 단 메모\n- **핵심** — 핵심 메모\n- **왜 필요한가?** — 카드 메모\n  둘째 줄\n\n### 이전 요약의 메모\n- 옛 요약에 단 메모\n');
-});
-
 test('paper note: highlight across pages shows a page range', () => {
   const md = paper({ notes: { highlights: [{ id: 'h', sentenceIds: ['p3-s1', 'p2-s2'], color: '#ffd400', comment: '' }] } });
   assert.ok(md.includes('> [!paper-yellow] 🟡 천천히 읽기 · p.2–3\n> Page two more. … Page three.\n'));
 });
 
-test('paper note: nothing marked yet → "아직 없습니다." in each section', () => {
+test('paper note: nothing marked yet → "아직 없습니다."', () => {
   const md = paper({ notes: null });
-  assert.ok(md.includes('## 하이라이트\n아직 없습니다.\n\n## 카드에 단 메모\n아직 없습니다.\n'), md);
+  assert.ok(md.includes(`## 하이라이트\n아직 없습니다.\n${END}\n`), md);
 });
 
-test('paper note: no summary → "요약 없음" instead of the link; memos still listed', () => {
-  const md = paper({ digest: null });
+test('paper note: no summary → "요약 없음" instead of the link', () => {
+  const md = paper({ hasSummary: false });
   assert.ok(md.includes('summary: "요약 없음"\n'));
   assert.ok(md.includes(' · 요약 없음\n'), md);
   assert.ok(!md.includes('요약]]'));
-  assert.ok(md.includes('### 이전 요약의 메모\n- 카드 메모\n  둘째 줄\n'), md);
 });
 
 test('paper note: paper without Zotero has no [[@…]] link, citation or Zotero link', () => {
   const src = { ...source, id: 'folder-paper-1', zotero: undefined, meta: { title: 'T' } };
-  const md = buildPaperNote({ source: src, digest, notes, citekey: null, now: NOW });
+  const md = buildPaperNote({ source: src, notes, citekey: null, now: NOW, hasSummary: true });
   assert.ok(md.startsWith('---\ncitekey: "folder-paper-1"\ntitle: "T"\nauthors: []\nsummary: "[[T 요약]]"\ntags: [paper]\n---\n'), md.slice(0, 300));
   assert.ok(!md.includes('[[@') && !md.includes('[@') && !md.includes('zotero'));
   assert.ok(md.includes('요약 보기 [[T 요약]]'));
@@ -187,7 +180,7 @@ test('summary note: frontmatter, keyword links, paper link, AI notice', () => {
     '# A Paper Title — 요약',
     '키워드: [[AIOps]] · [[LLM agent]] · [[fault localization]]',
     '논문 노트: [[A Paper Title]] · 인용 [@KimEtAlX2025]',
-    '> [!info] AI가 논문 내용으로 정리한 요약입니다. 연구 연결 메모는 AI가 쓴 연결점이며 논문 내용이 아닙니다. 쪽 번호는 PDF 쪽 기준.',
+    '> [!info] AI가 논문 내용으로 정리한 요약입니다. 쪽 번호는 PDF 쪽 기준.',
     `> 이 칸은 paper-reader에서 보낼 때마다 새로 씁니다(보낸 시각 ${NOW}).`,
     '',
     '## 핵심',
@@ -226,25 +219,9 @@ test('quotes join only sentences adjacent in the source; gaps show " … "', () 
   assert.ok(md.includes('> [!paper-yellow] 🟡 천천히 읽기 · p.1\n> One. … Five.\n'));
 });
 
-test('summary note: connections absent vs present (missing heading flagged)', () => {
-  assert.ok(summary().includes('## 연구 연결 메모 (AI가 쓴 연결점 · 논문 내용 아님)\n연결 메모를 아직 만들지 않았습니다.\n'));
-  const connections = {
-    version: 1, items: [
-      { id: 'k1', target: '축 A', text: 'GPU 관리와 이어진다.', evidence: ['p1-s1', 'p2-s2'] },
-      { id: 'k2', target: '사라진 제목', text: '연결 둘.', evidence: ['p3-s1', 'zz-s9'] },
-    ],
-  };
-  const sec = between(summary({ connections, researchHeadings: ['축 A', '축 B'] }), '## 연구 연결 메모');
-  assert.ok(sec.includes('> [!note] AI 연결점 — [[연구 주제#축 A]]\n> GPU 관리와 이어진다.\n> 근거: "First sentence." (p.1)\n> 근거: "Page two more." (p.2)\n'), sec);
-  assert.ok(sec.includes('> [!note] AI 연결점 — 사라진 제목 (연구 노트에서 제목을 찾지 못함)\n> 연결 둘.\n> 근거: "Page three." (p.3)\n'), sec);
-  assert.ok(!sec.includes('아직 만들지 않았습니다'));
-  const none = summary({ connections: { version: 1, items: [] } });
-  assert.ok(none.includes('## 연구 연결 메모 (AI가 쓴 연결점 · 논문 내용 아님)\n연구 주제 노트와 이어지는 내용을 찾지 못했습니다.\n'), none);
-});
-
 test('summary note: paper without Zotero links the paper note by id, no citations', () => {
   const src = { ...source, id: 'folder-paper-1', zotero: undefined };
-  const md = buildSummaryNote({ source: src, digest, connections: null, researchNoteName: null, citekey: null, now: NOW });
+  const md = buildSummaryNote({ source: src, digest, citekey: null, now: NOW });
   assert.ok(md.startsWith('---\ncitekey: "folder-paper-1"\npaper: "[[A Paper Title]]"\n'), md.slice(0, 200));
   assert.ok(md.includes('\n논문 노트: [[A Paper Title]]\n'));
   assert.ok(!md.includes('[[@') && !md.includes('[@'));
@@ -253,10 +230,14 @@ test('summary note: paper without Zotero links the paper note by id, no citation
 
 test('summary note: %% runs never leave a comment opener', () => {
   for (const raw of ['a %% b', 'a %%% b', 'a %%%% b', '%%%%%']) {
-    const md = summary({ connections: { version: 1, items: [{ id: 'k', target: 'T', text: raw, evidence: [] }] } });
-    const line = between(md, '## 연구 연결 메모').split('\n').find((l) => l.startsWith('> ') && !l.startsWith('> [!'));
+    const md = summary({ digest: { ...digest, takeaway: { text: raw, evidence: [] } } });
+    const line = between(md, '## 핵심').split('\n')[1];
     assert.ok(!line.includes('%%'), `${raw} -> ${line}`);
   }
+});
+
+test('summary note: ends with the last card (no trailing blank line before the end marker)', () => {
+  assert.ok(summary().includes(`| A | 1\\|2 |\n${END}\n`), summary().slice(-200));
 });
 
 // ---------- keywords ----------
@@ -280,11 +261,6 @@ test('noteKeywords: link-safe, whitespace-normalized, case-insensitively unique'
   const a = summary({ digest: { ...digest, keywords: [' AIOps', 'LLM  agent', 'k'] } });
   const b = summary({ digest: { ...digest, keywords: ['AIOps ', 'LLM agent', 'q'] }, source: { ...source, id: 'Other2025' }, citekey: 'Other2025' });
   for (const link of ['[[AIOps]]', '[[LLM agent]]']) assert.ok(a.includes(link) && b.includes(link), link);
-});
-
-test('researchHeadings lists headings outside frontmatter and code fences', () => {
-  const md = '---\ntitle: x\n# not\n---\n# 제목\ntext\n## 축 A. GPU  \n```\n# code\n```\n### 셋 ###\n#nottag\n';
-  assert.deepEqual(researchHeadings(md), ['제목', '축 A. GPU', '셋']);
 });
 
 // ---------- merge ----------
@@ -362,7 +338,7 @@ test('mergeManaged: unparsable frontmatter is left untouched, the managed block 
 test('writeNotes + builders: re-export updates owned keys (summary link, keywords) and keeps user keys', async () => {
   const { root, vault } = await tmpVault();
   const notesFor = (dg) => {
-    const list = [{ folder: 'Papers', fileName: paperNoteFileName(source), managed: paper({ digest: dg }), ownedKeys: PAPER_OWNED_KEYS }];
+    const list = [{ folder: 'Papers', fileName: paperNoteFileName(source), managed: paper({ hasSummary: Boolean(dg) }), ownedKeys: PAPER_OWNED_KEYS }];
     if (dg) list.push({ folder: 'Summaries', fileName: summaryNoteFileName(source), managed: summary({ digest: dg }), userSection: '', ownedKeys: SUMMARY_OWNED_KEYS });
     return list;
   };
@@ -593,48 +569,18 @@ test('writeNotes: rejects paths leaving the vault', async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-test('listVaultNotes lists .md files, skipping hidden folders and symlinks', async () => {
-  const { root, vault } = await tmpVault();
-  await fs.mkdir(path.join(vault, 'Notes', 'Sub'), { recursive: true });
-  await fs.mkdir(path.join(vault, '.obsidian'));
-  await fs.writeFile(path.join(vault, '.obsidian', 'x.md'), '');
-  await fs.writeFile(path.join(vault, 'Notes', 'b.md'), '');
-  await fs.writeFile(path.join(vault, 'Notes', 'Sub', 'a.md'), '');
-  await fs.writeFile(path.join(vault, 'top.md'), '');
-  await fs.writeFile(path.join(vault, 'img.png'), '');
-  await fs.writeFile(path.join(vault, '.hidden.md'), '');
-  await fs.symlink(root, path.join(vault, 'loop'));
-  assert.deepEqual(await listVaultNotes(vault), { notes: ['Notes/b.md', 'Notes/Sub/a.md', 'top.md'], truncated: false });
-  assert.deepEqual(await listVaultNotes(vault, { max: 2 }), { notes: ['Notes/b.md', 'Notes/Sub/a.md'], truncated: true });
-  // the companion-note folder is left out, and the cap applies after that
-  assert.deepEqual(await listVaultNotes(vault, { exclude: 'Notes/Sub' }), { notes: ['Notes/b.md', 'top.md'], truncated: false });
-  assert.deepEqual(await listVaultNotes(vault, { exclude: 'Notes/Sub', max: 2 }), { notes: ['Notes/b.md', 'top.md'], truncated: false });
-  assert.deepEqual(await listVaultNotes(vault, { exclude: 'Notes', max: 1 }), { notes: ['top.md'], truncated: false });
-  // several folders (paper notes and summary notes) can be left out
-  await fs.mkdir(path.join(vault, 'Summaries'));
-  await fs.writeFile(path.join(vault, 'Summaries', 's.md'), '');
-  assert.deepEqual(await listVaultNotes(vault, { exclude: ['Notes/Sub', 'Summaries'] }), { notes: ['Notes/b.md', 'top.md'], truncated: false });
-  await fs.rm(root, { recursive: true, force: true });
-});
-
 // ---------- settings ----------
 
-test('validateObsidianSettings checks vault, folder and research note', async () => {
+test('validateObsidianSettings checks vault and folders; an old researchNote is ignored', async () => {
   const { root, vault } = await tmpVault();
-  await fs.mkdir(path.join(vault, 'Notes'));
-  await fs.writeFile(path.join(vault, 'Notes', '연구.md'), '# 연구');
-  await fs.writeFile(path.join(root, 'out.md'), '');
-  await fs.symlink(path.join(root, 'out.md'), path.join(vault, 'escape.md'));
   assert.equal(DEFAULT_FOLDER, 'Papers');
   assert.equal(DEFAULT_SUMMARY_FOLDER, 'Summaries');
-  assert.deepEqual(await validateObsidianSettings({ vault }), { vault, folder: DEFAULT_FOLDER, summaryFolder: 'Summaries', researchNote: null });
-  assert.deepEqual(await validateObsidianSettings({ vault: `${vault}/`, folder: 'A/B/', summaryFolder: 'S/T/', researchNote: 'Notes/연구.md' }),
-    { vault, folder: 'A/B', summaryFolder: 'S/T', researchNote: 'Notes/연구.md' });
+  assert.deepEqual(await validateObsidianSettings({ vault }), { vault, folder: DEFAULT_FOLDER, summaryFolder: 'Summaries' });
+  assert.deepEqual(await validateObsidianSettings({ vault: `${vault}/`, folder: 'A/B/', summaryFolder: 'S/T/', researchNote: '../anything.md' }),
+    { vault, folder: 'A/B', summaryFolder: 'S/T' });
   assert.equal((await validateObsidianSettings({ vault, summaryFolder: '' })).summaryFolder, 'Summaries');
   const bad = [
     { vault: 'rel' }, { vault: path.join(root, 'gone') }, { vault, folder: '../x' }, { vault, folder: root },
-    { vault, researchNote: 'Notes/없음.md' }, { vault, researchNote: '../out.md' }, { vault, researchNote: 'Notes/연구.txt' },
-    { vault, researchNote: 'escape.md' }, { vault, researchNote: root + '/out.md' },
     { vault, summaryFolder: '../x' }, { vault, summaryFolder: root }, { vault, summaryFolder: '.obsidian' }, { vault, summaryFolder: 3 },
   ];
   for (const b of bad) await assert.rejects(validateObsidianSettings(b), { status: 400 }, JSON.stringify(b));
@@ -645,19 +591,40 @@ test('validateObsidianSettings checks vault, folder and research note', async ()
 
 test('settings: obsidian survives saves of other fields and vice versa', async () => {
   const d = await fs.mkdtemp(path.join(os.tmpdir(), 'pr-set-'));
-  const obsidian = { vault: '/v', folder: 'Papers', researchNote: 'Notes/r.md' };
+  const obsidian = { vault: '/v', folder: 'Papers' };
   await writeSettings(d, { obsidian });
   await writeSettings(d, { agent: 'codex' });
-  await writeSettings(d, { folders: [] });
-  assert.deepEqual(await readSettings(d), { folders: [], agent: 'codex', obsidian });
-  await writeSettings(d, { obsidian: { ...obsidian, researchNote: null } });
-  assert.deepEqual((await readSettings(d)).obsidian, { ...obsidian, researchNote: null });
+  assert.deepEqual(await readSettings(d), { agent: 'codex', obsidian });
+  await writeSettings(d, { obsidian: { ...obsidian, folder: 'P2' } });
+  assert.deepEqual((await readSettings(d)).obsidian, { ...obsidian, folder: 'P2' });
   assert.equal((await readSettings(d)).agent, 'codex');
   await assert.rejects(writeSettings(d, { obsidian: { vault: 3 } }), { status: 400 });
   // the summary folder is stored with the rest; settings saved before it existed read without it
   const two = { ...obsidian, summaryFolder: 'Summaries' };
   await writeSettings(d, { obsidian: two });
   assert.deepEqual((await readSettings(d)).obsidian, two);
+  await fs.rm(d, { recursive: true, force: true });
+});
+
+test('settings: an old file with folders / researchNote keys still loads; those keys are ignored and dropped on save', async () => {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'pr-set-'));
+  await fs.writeFile(path.join(d, 'settings.json'), JSON.stringify({
+    folders: ['/Users/me/Papers'], agent: 'claude', agentProfile: { claude: 'claude-yvin' },
+    lastModels: { codex: { model: 'gpt-5', at: '2026-11-01T00:00:00.000Z' } },
+    obsidian: { vault: '/v', folder: 'Papers', summaryFolder: 'Sum', researchNote: 'Notes/r.md' },
+  }));
+  const want = {
+    agent: 'claude', agentProfile: { claude: 'claude-yvin' },
+    lastModels: { codex: { model: 'gpt-5', at: '2026-11-01T00:00:00.000Z' } },
+    obsidian: { vault: '/v', folder: 'Papers', summaryFolder: 'Sum' },
+  };
+  assert.deepEqual(await readSettings(d), want);
+  await writeSettings(d, { agent: 'codex' });
+  const saved = JSON.parse(await fs.readFile(path.join(d, 'settings.json'), 'utf8'));
+  assert.deepEqual(saved, { ...want, agent: 'codex' });
+  // an old non-string researchNote does not make the Obsidian settings unreadable
+  await fs.writeFile(path.join(d, 'settings.json'), JSON.stringify({ obsidian: { vault: '/v', folder: 'Papers', researchNote: 3 }, folders: 'x' }));
+  assert.deepEqual(await readSettings(d), { obsidian: { vault: '/v', folder: 'Papers' } });
   await fs.rm(d, { recursive: true, force: true });
 });
 

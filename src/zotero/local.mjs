@@ -105,9 +105,19 @@ export function toMeta(d) {
   };
 }
 
-// idOrKey: 8-char Zotero item key, citation key, or DOI (starts with "10.").
-export async function resolveItem(idOrKey, cfg, opts = {}) {
+const SELECT_LINK_RE = /^zotero:\/\/select\/(?:[^?#]*\/)?items\/(?:\d+_)?([A-Z0-9]{8})(?:[?#].*)?$/;
+
+/** User input -> what resolveItem looks up: trimmed, and a `zotero://select/.../items/<KEY>` link becomes its item key. Pure. */
+export function itemRef(input) {
+  const s = String(input ?? '').trim();
+  const m = SELECT_LINK_RE.exec(s);
+  return m ? m[1] : s;
+}
+
+// idOrKey: 8-char Zotero item key, citation key, DOI (starts with "10.") or a zotero://select/...items/<KEY> link.
+export async function resolveItem(input, cfg, opts = {}) {
   const { fetchImpl = globalThis.fetch } = opts;
+  const idOrKey = itemRef(input);
   const notFound = new Error(`Zotero에서 '${idOrKey}' 항목을 찾지 못했습니다.`);
   let item;
   if (ITEM_KEY_RE.test(idOrKey)) {

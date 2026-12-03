@@ -1,32 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { metricBadges, citationTrend } from '../src/reader/public/views/search.js';
+import { resultItems, resultMeta } from '../src/reader/public/views/search.js';
 import { takeawayCard, visibleItems, sentenceHtmlId, glossarySegments, cardEvidence, figureLayout, figureSlug, findFigure, figureDomIds, initialSourceTab } from '../src/reader/public/views/paper.js';
 import { nextZoom, pagesToDraw, pdfErrorMessage } from '../src/reader/public/views/pdf-view.js';
-import { progressPercent, tileState, folderPreview, hashingText } from '../src/reader/public/views/list.js';
+import { progressPercent, tileState, zoteroAddBody, zoteroAddMessage } from '../src/reader/public/views/list.js';
 
-test('metricBadges: null → 미확인, true → 확인 배지', () => {
-  const all = metricBadges({ scopus: null, sjrQuartile: null, sjrYear: null, wos: null, scie: null, ssci: null });
-  assert.deepEqual(all, [
-    { label: 'Scopus 미확인', unverified: true },
-    { label: 'Q 미확인', unverified: true },
-    { label: 'WoS 미확인', unverified: true },
-    { label: 'SCIE 미확인', unverified: true },
-  ]);
-  const ok = metricBadges({ scopus: true, sjrQuartile: 'Q1', sjrYear: 2024, wos: true, scie: true, ssci: null });
-  assert.deepEqual(ok, [
-    { label: 'Scopus', unverified: false },
-    { label: 'SJR Q1 (2024)', unverified: false },
-    { label: 'WoS', unverified: false },
-    { label: 'SCIE', unverified: false },
-  ]);
+test('resultItems: papers with a number; files without sections or papers are fine', () => {
+  const search = { papers: [{ n: 1, title: 'A' }, null, { title: 'no n' }, { n: 2, title: 'B' }], sections: undefined };
+  assert.deepEqual(resultItems(search).map((p) => p.n), [1, 2]);
+  assert.deepEqual(resultItems({}), []);
+  assert.deepEqual(resultItems(null), []);
 });
 
-test('metricBadges: SSCI만 확인되면 SCIE 미확인 대신 SSCI, 누락 metrics도 안전', () => {
-  const b = metricBadges({ scopus: true, sjrQuartile: 'Q2', sjrYear: null, wos: true, scie: null, ssci: true });
-  assert.deepEqual(b.map((x) => x.label), ['Scopus', 'SJR Q2', 'WoS', 'SSCI']);
-  assert.equal(metricBadges(undefined).every((x) => x.unverified), true);
-  assert.equal(metricBadges(undefined).length, 4);
+test('resultMeta: journal · date, with a fallback for a missing journal', () => {
+  assert.equal(resultMeta({ journal: 'J', publicationDate: '2026-11-01' }), 'J · 2026-11-01');
+  assert.equal(resultMeta({}), '저널 정보 없음');
 });
 
 test('visibleItems: 3min은 빈 배열, 10min은 claim만(예전 opinion은 숨김)', () => {
@@ -68,29 +56,19 @@ test('progressPercent', () => {
   assert.equal(progressPercent({ cardsRead: 0, cardsTotal: 0 }), 0);
 });
 
-test('tileState: digest / extracted / pdf, linked adds Zotero tag', () => {
-  assert.deepEqual(tileState({ state: 'digest', linked: false }), { tag: '요약 있음', tagClass: 'tag-ok', action: 'open', zotero: false });
-  assert.deepEqual(tileState({ state: 'extracted', linked: true }), { tag: '요약 대기', tagClass: 'tag-wait', action: 'open', zotero: true });
-  assert.deepEqual(tileState({ state: 'pdf', linked: false }), { tag: 'PDF만 있음', tagClass: 'tag-pdf', action: 'extract', zotero: false });
-  // Unknown/missing state never offers extract.
-  assert.equal(tileState({}).action, 'open');
-  assert.equal(tileState({ state: 'weird' }).action, 'open');
+test('tileState: digest / extracted, linked adds Zotero tag', () => {
+  assert.deepEqual(tileState({ state: 'digest', linked: false }), { tag: '요약 있음', tagClass: 'tag-ok', zotero: false });
+  assert.deepEqual(tileState({ state: 'extracted', linked: true }), { tag: '요약 대기', tagClass: 'tag-wait', zotero: true });
+  assert.equal(tileState({}).tag, '요약 대기');
 });
 
-test('folderPreview: first 50 unless expanded', () => {
-  const many = Array.from({ length: 120 }, (_, i) => i);
-  assert.deepEqual(folderPreview(many, false), { shown: many.slice(0, 50), hidden: 70 });
-  assert.deepEqual(folderPreview(many, true), { shown: many, hidden: 0 });
-  assert.deepEqual(folderPreview([1, 2], false), { shown: [1, 2], hidden: 0 });
-});
-
-test('citationTrend: last 3 years ending at the latest year, missing years as 0', () => {
-  assert.equal(citationTrend([{ year: 2026, count: 20 }, { year: 2024, count: 3 }, { year: 2025, count: 12 }, { year: 2022, count: 9 }]),
-    '인용 2024:3 · 2025:12 · 2026:20');
-  assert.equal(citationTrend([{ year: 2026, count: 5 }, { year: 2024, count: 1 }]), '인용 2024:1 · 2025:0 · 2026:5');
-  assert.equal(citationTrend([]), null);
-  assert.equal(citationTrend(undefined), null);
-  assert.equal(citationTrend([{ year: 'x', count: 1 }]), null);
+test('zoteroAddBody / zoteroAddMessage: "Zotero에서 추가" input and toast', () => {
+  assert.deepEqual(zoteroAddBody('  zotero://select/library/items/H9RA4VSE \n'), { key: 'zotero://select/library/items/H9RA4VSE' });
+  assert.deepEqual(zoteroAddBody('kim2025'), { key: 'kim2025' });
+  assert.equal(zoteroAddBody('   '), null);
+  assert.equal(zoteroAddBody(undefined), null);
+  assert.equal(zoteroAddMessage({ id: 'kim2025', existing: true }), '이미 추가된 논문입니다 (kim2025).');
+  assert.equal(zoteroAddMessage({ id: 'kim2025', existing: false }), '추출했습니다 (kim2025). 이제 요약을 만들 수 있습니다.');
 });
 
 test('cardEvidence: 10min은 표 근거도 포함, 3min은 비어 있음', () => {
@@ -230,87 +208,6 @@ test('sharedFlight: concurrent calls share one run; a run that finishes without 
   release('done');
   assert.equal(await a, 'done');
   assert.equal(calls, 3);
-});
-
-import { debounce, memosVisible } from '../src/reader/public/views/card-memos.js';
-
-function fakeTimers() {
-  let now = 0; let nextId = 1; const pending = new Map();
-  return {
-    setTimeout: (fn, ms) => { const id = nextId++; pending.set(id, { fn, at: now + ms }); return id; },
-    clearTimeout: (id) => { pending.delete(id); },
-    advance(ms) {
-      now += ms;
-      for (const [id, t] of [...pending]) if (t.at <= now) { pending.delete(id); t.fn(); }
-    },
-  };
-}
-
-test('debounce calls once with last args after quiet period', () => {
-  const t = fakeTimers(); const calls = [];
-  const d = debounce((x) => calls.push(x), 800, t);
-  d('a'); t.advance(500); d('b'); t.advance(500); d('c');
-  assert.deepEqual(calls, []);
-  t.advance(800);
-  assert.deepEqual(calls, ['c']);
-  t.advance(2000);
-  assert.deepEqual(calls, ['c']);
-});
-
-test('debounce flush runs pending call immediately, cancel drops it', () => {
-  const t = fakeTimers(); const calls = [];
-  const d = debounce((x) => calls.push(x), 800, t);
-  d('a'); d.flush();
-  assert.deepEqual(calls, ['a']);
-  t.advance(1000);
-  assert.deepEqual(calls, ['a']);
-  d.flush(); // nothing pending
-  assert.deepEqual(calls, ['a']);
-  d('b'); d.cancel(); t.advance(1000); d.flush();
-  assert.deepEqual(calls, ['a']);
-});
-
-test('memosVisible hides memos in 3min mode and for example papers', () => {
-  assert.equal(memosVisible('10min', false), true);
-  assert.equal(memosVisible('3min', false), false);
-  assert.equal(memosVisible('10min', true), false);
-});
-
-import { shouldApplyRemote, needsResend } from '../src/reader/public/views/card-memos.js';
-const idle = { dirty: false, failed: false, saving: 0, focused: false };
-
-test('failed save: remote ignored and resend needed', () => {
-  const st = { ...idle, failed: true };
-  assert.equal(shouldApplyRemote(st), false);
-  assert.equal(needsResend(st), true);
-});
-test('in-flight, dirty or focused: remote ignored', () => {
-  assert.equal(shouldApplyRemote({ ...idle, saving: 1 }), false);
-  assert.equal(shouldApplyRemote({ ...idle, dirty: true }), false);
-  assert.equal(shouldApplyRemote({ ...idle, focused: true }), false);
-});
-test('acknowledged: remote applied, no resend', () => {
-  assert.equal(shouldApplyRemote(idle), true);
-  assert.equal(needsResend(idle), false);
-});
-
-import { isRetryable, shouldPollRetry, shouldToast } from '../src/reader/public/views/card-memos.js';
-test('permanent failure: no poll retry, remote still ignored', () => {
-  assert.equal(isRetryable(404), false);
-  assert.equal(isRetryable(403), false);
-  const st = { dirty: false, failed: true, permanent: true, saving: 0, focused: false };
-  assert.equal(shouldPollRetry(st), false);
-  assert.equal(shouldApplyRemote(st), false);
-  assert.equal(needsResend(st), true); // blur / user edit may still retry
-});
-test('retryable failure: poll retries', () => {
-  for (const s of [undefined, 0, 500, 503, 408, 429]) assert.equal(isRetryable(s), true);
-  assert.equal(shouldPollRetry({ failed: true, permanent: false, saving: 0 }), true);
-  assert.equal(shouldPollRetry({ failed: true, permanent: false, saving: 1 }), false);
-});
-test('toast only on first failure', () => {
-  assert.equal(shouldToast({ wasFailed: false }), true);
-  assert.equal(shouldToast({ wasFailed: true }), false);
 });
 
 test('popoverDownAction: outside text closes, same sentence toggles closed, other marked sentence reopens', () => {
@@ -525,18 +422,11 @@ test('toolbarAction: 끄는 중 selectionchange는 숨김, 놓으면·키보드 
   assert.equal(toolbarAction({ dragging: false, trigger: 'mouseup' }), 'render');
 });
 
-test('hashingText: shown only while PDFs are being checked', () => {
-  assert.equal(hashingText({ done: 2, total: 5 }), 'PDF 확인 중 (2/5)');
-  assert.equal(hashingText({ done: 5, total: 5 }), null);
-  assert.equal(hashingText(undefined), null);
-});
-
 // ---------- digest button (stage 3, Task 4) ----------
 import { jobView, digestTracker } from '../src/reader/public/views/digest.js';
 import { rowModel } from '../src/reader/public/views/list.js';
 
 test('jobView: running states are busy info with Korean progress text', () => {
-  assert.deepEqual(jobView({ state: 'extracting', attempt: 0, maxAttempts: 3 }), { text: 'PDF 추출 중…', busy: true, tone: 'info' });
   assert.deepEqual(jobView({ state: 'writing', attempt: 1, maxAttempts: 3 }), { text: '요약 쓰는 중… (1/3번째)', busy: true, tone: 'info' });
   assert.deepEqual(jobView({ state: 'checking', attempt: 2, maxAttempts: 3 }), { text: '검증 중…', busy: true, tone: 'info' });
   assert.deepEqual(jobView({ state: 'retrying', attempt: 2, maxAttempts: 3, problems: ['a', 'b', 'c'] }),
@@ -548,9 +438,6 @@ test('jobView: running states are busy info with Korean progress text', () => {
 
 test('jobView: terminal states', () => {
   assert.deepEqual(jobView({ state: 'done' }), { text: '요약을 만들었습니다', busy: false, tone: 'ok' });
-  // the folder PDF was the same paper as one that already had a summary: the AI did not run
-  const msg = "이미 요약이 있는 논문입니다. 다시 만들려면 논문 화면에서 '요약 다시 만들기'를 누르세요.";
-  assert.deepEqual(jobView({ state: 'done', existing: true, message: msg }), { text: msg, busy: false, tone: 'info' });
   assert.equal(jobView({ state: 'done', message: '새 요약이 준비되었습니다.' }).text, '요약을 만들었습니다');
   assert.deepEqual(jobView({ state: 'failed', message: 'AI 도구 로그인이 필요합니다.' }),
     { text: '요약을 만들지 못했습니다: AI 도구 로그인이 필요합니다.', busy: false, tone: 'error' });
@@ -565,32 +452,24 @@ test('jobView: no job / unknown state', () => {
   assert.equal(jobView(null), null);
   assert.equal(jobView(undefined), null);
   assert.equal(jobView({ state: 'weird' }), null);
+  // the removed folder flow's 'extracting' state is not a digest state any more
+  assert.equal(jobView({ state: 'extracting' }), null);
 });
 
-test('rowModel: digest / extracted / pdf rows', () => {
+test('rowModel: digest / extracted rows', () => {
   const d = rowModel({ id: 'a b', title: 'T', journal: 'J', date: '2026', state: 'digest', linked: true, cardsRead: 2, cardsTotal: 8 });
   assert.deepEqual(d, {
-    title: 'T', href: '#/paper/a%20b', meta: 'J · 2026', count: '2/8 카드', showBar: true,
+    title: 'T', href: '#/paper/a%20b', meta: 'J · 2026', count: '2/8 카드',
     tags: [{ text: '요약 있음', class: 'tag-ok' }, { text: 'Zotero', class: 'tag-zotero', title: 'Zotero 항목과 연결됨' }],
-    extract: false, digest: false, deletable: true,
+    digest: false, deletable: true,
   });
   const w = rowModel({ id: 'x', state: 'extracted', cardsTotal: 0 });
   assert.equal(w.title, 'x');
   assert.equal(w.meta, '저널 정보 없음');
   assert.equal(w.count, '카드 없음');
   assert.equal(w.digest, true);
-  assert.equal(w.extract, false);
   assert.equal(w.deletable, true);
   assert.deepEqual(w.tags, [{ text: '요약 대기', class: 'tag-wait' }]);
-  const p = rowModel({ id: 'f1', title: 'paper.pdf', state: 'pdf', file: 'sub/paper.pdf' });
-  assert.equal(p.href, null);
-  assert.equal(p.meta, 'sub/paper.pdf');
-  assert.equal(p.count, null);
-  assert.equal(p.showBar, false);
-  assert.equal(p.extract, true);
-  assert.equal(p.digest, true);
-  assert.equal(p.deletable, false); // a folder PDF has nothing in the app to delete
-  assert.deepEqual(p.tags, [{ text: 'PDF만 있음', class: 'tag-pdf' }]);
 });
 
 test('rowModel: example papers get the 예제 tag (no Zotero tag), no digest action and no delete', () => {
@@ -640,7 +519,8 @@ test('statusVisible: shown only when the user must act or should know', () => {
   assert.equal(statusVisible({ status: 'offline', pending: 0 }), false);
   assert.equal(statusVisible({ status: 'offline', pending: 2 }), true);
   assert.equal(statusVisible({ status: 'connected', failed: 1 }), true);
-  assert.equal(statusVisible({ status: 'connected', note: { conflict: { mine: {} } } }), true);
+  // a Zotero-note conflict left from the removed card memos is not shown
+  assert.equal(statusVisible({ status: 'connected', note: { conflict: { mine: {} } } }), false);
   assert.equal(statusVisible(null), false);
 });
 
@@ -655,19 +535,8 @@ test('takeawayCard: the first, unnumbered-in-progress card model', () => {
   assert.deepEqual(d.evidence, []);
 });
 
-// --- memos and progress after "요약 다시 만들기" (Ruling I-2) ---
-import { orphanMemos } from '../src/reader/public/views/card-memos.js';
+// --- progress after "요약 다시 만들기" (Ruling I-2) ---
 import { readCount } from '../src/reader/public/views/paper.js';
-
-test('orphanMemos: non-empty memos whose card is not in the digest, in stored order', () => {
-  const cards = [{ id: 'c1-r1' }, { id: 'c2-r1' }];
-  assert.deepEqual(orphanMemos(cards, { c3: 'old', 'c1-r1': 'now', c1: '  ', c9: 'older' }), [
-    { cardId: 'c3', text: 'old' }, { cardId: 'c9', text: 'older' },
-  ]);
-  assert.deepEqual(orphanMemos(cards, {}), []);
-  assert.deepEqual(orphanMemos(undefined, undefined), []);
-  assert.deepEqual(orphanMemos([], { c1: 5 }), []);
-});
 
 test('readCount ignores read ids from an earlier digest', () => {
   const cards = [{ id: 'c1-r1' }, { id: 'c2-r1' }];
