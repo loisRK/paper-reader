@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 export const NOT_RUNNING_MESSAGE = 'Zotero가 실행 중이 아닙니다. Zotero를 켠 뒤 다시 실행하세요.';
 export const NO_PDF_MESSAGE = 'PDF 없음: 기관 구독으로 PDF를 받아 Zotero 항목에 넣어주세요.';
 
+// Publishers often refuse Zotero's background download (it gets an HTML check page), so say how to fetch it.
+export const PDF_REQUESTED_MESSAGE = '등록 완료 (OA PDF 첨부 요청됨). PDF가 붙지 않으면 Zotero에서 항목을 우클릭해 [Find Full Text]를 누르세요.';
 export const NO_PDF_MESSAGE_READ = '이 항목에 PDF 첨부가 없습니다. PDF를 Zotero에 넣은 뒤 다시 실행하세요.';
 
 const baseUrl = (cfg) => String(cfg.zotero.baseUrl).replace(/\/+$/, '');
@@ -62,7 +64,7 @@ export async function registerPaper(paper, cfg, opts = {}) {
   return {
     ok: true,
     pdfAttached,
-    message: pdfAttached ? '등록 완료 (OA PDF 첨부 요청됨)' : NO_PDF_MESSAGE,
+    message: pdfAttached ? PDF_REQUESTED_MESSAGE : NO_PDF_MESSAGE,
   };
 }
 

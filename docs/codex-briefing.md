@@ -57,7 +57,7 @@ Codex 앱에서 예약 작업의 지시문 맨 끝에 아래 문단을 붙입니
 - `kind`가 `"codex-briefing"`이어야 브리핑으로 읽습니다.
 - `title`이 없는 논문은 건너뜁니다. `n`이 겹치거나 정수가 아니면 1부터 다시 매깁니다.
 - `doi`는 `https://doi.org/…` 형태여도 됩니다(앱이 DOI만 남김). DOI가 없으면 [Zotero에 등록] 버튼이 나오지 않습니다.
-- `oaPdfUrl`이 있으면 Zotero 등록 때 그 PDF를 첨부하도록 요청합니다. 없으면 Zotero에서 PDF를 직접 붙여야 "Zotero에서 추가"로 추출할 수 있습니다.
+- `oaPdfUrl`이 있으면 Zotero 등록 때 그 PDF를 첨부하도록 요청합니다. Springer·Frontiers 등은 프로그램의 PDF 다운로드를 막아 링크만 남는 경우가 많습니다. 그때는 Zotero에서 항목을 우클릭해 **Find Full Text**(Zotero 6: 사용 가능한 PDF 찾기)를 누르면 OA PDF를 받아 옵니다. 구독 논문은 PDF를 직접 끌어다 붙입니다. PDF가 붙으면 브리핑 화면의 [paper-reader로 가져오기]를 누릅니다.
 - 그 밖의 필드는 무시합니다. 긴 글은 화면에 맞게 잘립니다.
 - 같은 이름의 파일이 `digests/_search/`에도 있으면 그쪽을 먼저 읽습니다.
 

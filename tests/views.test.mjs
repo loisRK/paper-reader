@@ -599,7 +599,7 @@ test('briefing import: messages for new, existing and failed imports', () => {
   assert.equal(importMessage({ id: 'z1', existing: true }), '이미 paper-reader에 있는 논문입니다 (z1).');
   assert.match(importMessage({ id: 'z2', existing: false }), /^가져왔습니다 \(z2\)/);
   assert.match(importErrorMessage({ status: 404, message: "Zotero에서 '10.1/x' 항목을 찾지 못했습니다." }), /먼저 \[Zotero에 등록\]/);
-  assert.match(importErrorMessage({ status: 422, message: '이 항목에 PDF 첨부가 없습니다.' }), /잠시 뒤 다시/);
+  assert.match(importErrorMessage({ status: 422, message: '이 항목에 PDF 첨부가 없습니다.' }), /Find Full Text/);
   assert.equal(importErrorMessage({ status: 503, message: 'Zotero가 실행 중이 아닙니다.' }), 'Zotero가 실행 중이 아닙니다.');
   assert.equal(importErrorMessage(null), '가져오지 못했습니다.');
 });

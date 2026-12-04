@@ -27,7 +27,7 @@ export const importMessage = (r) => (r?.existing
 export function importErrorMessage(err) {
   const msg = String(err?.message ?? '가져오지 못했습니다.');
   if (err?.status === 404) return `${msg} 먼저 [Zotero에 등록]을 누른 뒤 다시 시도하세요.`;
-  if (err?.status === 422) return `${msg} OA 논문이면 Zotero가 PDF를 받는 중일 수 있으니 잠시 뒤 다시 시도하세요.`;
+  if (err?.status === 422) return `${msg} Zotero에서 항목을 우클릭해 [Find Full Text]로 PDF를 받은 뒤 다시 시도하세요.`;
   return msg;
 }
 
@@ -75,7 +75,7 @@ function paperCard(p, searchName, actions) {
       p.doi ? btn : null,
       p.doi && actions.addFromZotero ? imp : null,
     ),
-    p.doi && actions.addFromZotero ? el('p', { class: 'result-hint muted', text: 'Zotero에 등록한 뒤 PDF가 들어오면 [paper-reader로 가져오기]로 추출합니다.' }) : null,
+    p.doi && actions.addFromZotero ? el('p', { class: 'result-hint muted', text: 'Zotero에 등록한 뒤 PDF가 없으면 Zotero에서 항목 우클릭 → [Find Full Text]로 받고, [paper-reader로 가져오기]를 누르세요.' }) : null,
   );
 }
 
