@@ -551,3 +551,17 @@ a.row-title:hover { color: var(--accent); text-decoration: underline; }
 .ai-note .math { white-space: normal; }
 .ai-note .math-display { display: block; margin: .5rem 0; overflow-x: auto; overflow-y: hidden; }
 .ai-note .katex-display { margin: 0; }
+
+/* ---- pagination & briefings under the paper list ---- */
+.pager { display: flex; justify-content: center; align-items: center; gap: .6rem; margin: .8rem 0 0; }
+.pager-btn { padding: .3rem .8rem; font-size: .88rem; }
+.pager-btn:disabled { opacity: .4; cursor: default; }
+.pager-pos { color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums; min-width: 3.5rem; text-align: center; }
+.briefing-section { margin-top: 2.2rem; }
+.briefing-list {
+  list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); overflow: hidden;
+}
+.briefing-list li + li { border-top: 1px solid var(--line); }
+.briefing-link { display: block; padding: .65rem 1rem; text-decoration: none; overflow-wrap: anywhere; }
+.briefing-link:hover { background: var(--surface-2); }

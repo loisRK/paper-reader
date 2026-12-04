@@ -254,6 +254,53 @@ function agentPicker(actions) {
 
 const PAPER_HEAD = ['제목', '진행', '상태', '작업'];
 
+export const PAGE_SIZE = 10;
+
+/** One page of `items` (1-based, clamped) → { items, page, pages, total }. */
+export function paginate(items, page = 1, size = PAGE_SIZE) {
+  const list = Array.isArray(items) ? items : [];
+  const pages = Math.max(1, Math.ceil(list.length / size));
+  const p = Math.min(Math.max(1, Number.isInteger(page) ? page : 1), pages);
+  return { items: list.slice((p - 1) * size, p * size), page: p, pages, total: list.length };
+}
+
+// Current page per list; survives re-renders (refreshList) within this page load.
+const pageState = { papers: 1, briefings: 1 };
+
+/** ‹ 이전 · n / N · 다음 › ; nothing when there is one page. */
+function pager(view, label, onGo) {
+  if (view.pages <= 1) return null;
+  const go = (p) => el('button', {
+    type: 'button', class: 'btn btn-quiet pager-btn', onclick: () => onGo(p), disabled: p < 1 || p > view.pages,
+  });
+  const prev = go(view.page - 1); prev.textContent = '‹ 이전';
+  const next = go(view.page + 1); next.textContent = '다음 ›';
+  prev.setAttribute('aria-label', `${label} 이전 페이지`);
+  next.setAttribute('aria-label', `${label} 다음 페이지`);
+  return el('nav', { class: 'pager', 'aria-label': `${label} 페이지` },
+    prev, el('span', { class: 'pager-pos', text: `${view.page} / ${view.pages}` }), next);
+}
+
+/** A list section that re-renders itself in place when the page changes. */
+function pagedSection(key, items, label, renderItems) {
+  const holder = el('div', { class: 'paged' });
+  const draw = (page) => {
+    const view = paginate(items, page);
+    pageState[key] = view.page;
+    setChildren(holder, renderItems(view.items), pager(view, label, (p) => {
+      draw(p);
+      holder.scrollIntoView?.({ block: 'nearest' });
+    }));
+  };
+  draw(pageState[key]);
+  return holder;
+}
+
+function briefingList(names) {
+  return el('ul', { class: 'briefing-list' }, names.map((name) =>
+    el('li', {}, el('a', { class: 'briefing-link', href: `#/search/${encodeURIComponent(name)}`, text: name }))));
+}
+
 function paperTable(items, rowFor) {
   return el('div', { class: 'table-wrap' },
     el('table', { class: 'paper-table', 'aria-label': '추출된 논문' },
@@ -420,13 +467,6 @@ export function render(container, data, actions) {
     zoteroSection(actions),
     agentPicker(actions),
     obsidianSection(actions),
-    el('section', { class: 'side-section', 'aria-labelledby': 'h-searches' },
-      el('h2', { class: 'side-label', id: 'h-searches', text: '논문 브리핑' }),
-      searches.length
-        ? el('ul', { class: 'side-links' }, searches.map((name) =>
-          el('li', {}, el('a', { href: `#/search/${encodeURIComponent(name)}`, text: name }))))
-        : el('p', { class: 'side-empty', text: '아직 브리핑이 없습니다. 설정 파일의 briefingDir에 Codex 브리핑 폴더를 지정하세요(docs/codex-briefing.md).' }),
-    ),
   );
   const main = el('section', { class: 'home-main', 'aria-labelledby': 'h-papers' },
     el('div', { class: 'main-head' },
@@ -438,11 +478,22 @@ export function render(container, data, actions) {
       }) : null,
     ),
     papers.length
-      ? paperTable(papers, rowFor)
+      ? pagedSection('papers', papers, '논문', (page) => { rows.clear(); return paperTable(page, rowFor); })
       : el('div', { class: 'main-empty' },
         el('p', { text: '아직 추출된 논문이 없습니다.' }),
         el('p', { class: 'muted', text: '왼쪽 "Zotero에서 추가"에 Zotero 항목의 citekey나 링크를 넣어 PDF를 추출한 뒤 요약을 만드세요.' }),
       ),
+    el('section', { class: 'briefing-section', 'aria-labelledby': 'h-briefings' },
+      el('div', { class: 'main-head' },
+        el('h2', { id: 'h-briefings', class: 'main-title', text: '논문 브리핑' }),
+        el('span', { class: 'main-count', text: `${searches.length}건` }),
+      ),
+      searches.length
+        ? pagedSection('briefings', searches, '논문 브리핑', briefingList)
+        : el('div', { class: 'main-empty' },
+          el('p', { class: 'muted', text: '아직 브리핑이 없습니다. 설정 파일의 briefingDir에 Codex 브리핑 폴더를 지정하세요(docs/codex-briefing.md).' }),
+        ),
+    ),
   );
   container.append(el('div', { class: 'home' }, sidebar, main), myStyle.dialog);
 

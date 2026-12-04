@@ -578,3 +578,17 @@ test('aiNoteBlocks: split at blank lines but keep a $$ block whole', () => {
   assert.deepEqual(aiNoteBlocks('식:\n$$\na\n\nb\n$$\n\n끝.'), ['식:\n$$\na\n\nb\n$$', '끝.']);
   assert.deepEqual(aiNoteBlocks(''), []);
 });
+
+import { paginate, PAGE_SIZE } from '../src/reader/public/views/list.js';
+
+test('paginate: 10 per page, clamped page, empty list is one page', () => {
+  const xs = Array.from({ length: 23 }, (_, i) => i);
+  assert.equal(PAGE_SIZE, 10);
+  assert.deepEqual(paginate(xs, 1), { items: xs.slice(0, 10), page: 1, pages: 3, total: 23 });
+  assert.deepEqual(paginate(xs, 3).items, [20, 21, 22]);
+  assert.equal(paginate(xs, 9).page, 3);
+  assert.equal(paginate(xs, 0).page, 1);
+  assert.equal(paginate(xs, 'x').page, 1);
+  assert.deepEqual(paginate([], 2), { items: [], page: 1, pages: 1, total: 0 });
+  assert.deepEqual(paginate(null), { items: [], page: 1, pages: 1, total: 0 });
+});
