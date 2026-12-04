@@ -553,3 +553,28 @@ test('readCount ignores read ids from an earlier digest', () => {
   assert.equal(readCount(cards, new Set(['c1'])), 0);
   assert.equal(readCount([], ['c1']), 0);
 });
+
+import { mathSegments, hasMath } from '../src/reader/public/views/math.js';
+import { aiNoteBlocks } from '../src/reader/public/views/paper.js';
+
+test('mathSegments: inline, display, escaped dollars and money amounts', () => {
+  assert.deepEqual(mathSegments('식 $x_{t+1} = f(x_t)$ 이다.'), [
+    { type: 'text', value: '식 ' }, { type: 'math', value: 'x_{t+1} = f(x_t)', display: false }, { type: 'text', value: ' 이다.' },
+  ]);
+  assert.deepEqual(mathSegments('앞\n$$\n\\frac{a}{b}\n$$\n뒤'), [
+    { type: 'text', value: '앞\n' }, { type: 'math', value: '\\frac{a}{b}', display: true }, { type: 'text', value: '\n뒤' },
+  ]);
+  assert.deepEqual(mathSegments('비용은 $5 와 $10 이다.'), [{ type: 'text', value: '비용은 $5 와 $10 이다.' }]);
+  assert.deepEqual(mathSegments('가격 \\$3, 식 $a$'), [{ type: 'text', value: '가격 $3, 식 ' }, { type: 'math', value: 'a', display: false }]);
+  assert.deepEqual(mathSegments('닫히지 않음 $a\n$b'), [{ type: 'text', value: '닫히지 않음 $a\n$b' }]);
+  assert.deepEqual(mathSegments('$ a $ 와 $$ $$'), [{ type: 'text', value: '$ a $ 와 $$ $$' }]);
+  assert.equal(hasMath('그냥 글'), false);
+  assert.equal(hasMath('$\\alpha$'), true);
+  assert.deepEqual(mathSegments(null), []);
+});
+
+test('aiNoteBlocks: split at blank lines but keep a $$ block whole', () => {
+  assert.deepEqual(aiNoteBlocks('첫 문단.\n\n둘째 문단.\n1. 단계'), ['첫 문단.', '둘째 문단.\n1. 단계']);
+  assert.deepEqual(aiNoteBlocks('식:\n$$\na\n\nb\n$$\n\n끝.'), ['식:\n$$\na\n\nb\n$$', '끝.']);
+  assert.deepEqual(aiNoteBlocks(''), []);
+});

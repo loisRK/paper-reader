@@ -1,3 +1,4 @@
+import { appendWithMath } from './math.js';
 import { el, clear, progressBar } from './dom.js';
 import { setupNotes } from './notes.js';
 import { createPdfView } from './pdf-view.js';
@@ -14,6 +15,20 @@ const TAB_KEY = 'paper-reader:source-tab';
 // ---------- pure helpers (tested in Node) ----------
 
 // The takeaway as the first card's model (null when there is none). Not part of the read progress.
+/** AI 해설 paragraphs: split at blank lines, but never inside a $$…$$ block. */
+export function aiNoteBlocks(text) {
+  const blocks = [];
+  let cur = '';
+  let open = false;
+  for (const part of String(text ?? '').split(/(\n[ \t]*\n+)/)) {
+    if (/^\n[ \t]*\n+$/.test(part) && !open) { if (cur.trim()) blocks.push(cur.trim()); cur = ''; continue; }
+    cur += part;
+    open = ((cur.match(/\$\$/g) ?? []).length % 2) === 1;
+  }
+  if (cur.trim()) blocks.push(cur.trim());
+  return blocks;
+}
+
 export function takeawayCard(tk) {
   if (!tk?.text) return null;
   return {
@@ -591,7 +606,7 @@ export function render(container, data, actions) {
     full && card.aiNote ? el('aside', { class: 'ai-note', 'aria-label': 'AI 해설' },
       el('span', { class: 'ai-note-tag', text: 'AI 해설' }),
       el('span', { class: 'ai-note-hint', text: '논문에 없는 설명' }),
-      card.aiNote.split(/\n{2,}/).map((block) => el('p', { class: 'ai-note-text', text: block })),
+      aiNoteBlocks(card.aiNote).map((block) => { const p = el('p', { class: 'ai-note-text' }); appendWithMath(p, block); return p; }),
     ) : null,
     items.length ? el('ul', { class: 'items' }, items.map((it) => el('li', { class: `item item-${it.kind}` },
       it.label ? el('strong', { class: 'item-label', text: it.label }) : null,

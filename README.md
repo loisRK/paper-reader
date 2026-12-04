@@ -80,6 +80,15 @@ cp paper-reader.config.example.json paper-reader.config.json
 
 모든 도구는 임시 작업 폴더(홈 폴더 밖)에서 실행되며, 그 폴더에는 논문 본문(`paper.txt`)·그림 목록·작성 규칙·작업 지시만 들어갑니다. 저장소·PDF·`outputDir` 경로는 넘기지 않고, 끝나면 폴더를 지웁니다. 결과는 서버가 검증한 뒤에만 기존 요약과 바꿉니다.
 
+### 마이 스타일 (요약 취향 지시)
+
+첫 화면의 **[마이 스타일]** 버튼을 누르면 `data/my-style.md`를 팝업에서 바로 고치고 저장할 수 있습니다. 저장하면 다음 요약부터 Claude·Codex 모두에 반영됩니다(서버 재시작 불필요). 작성 예시는 [`data/my-style.md.example`](data/my-style.md.example)을 참고하세요.
+
+- `<!-- -->` 주석 안의 글은 AI에게 전달되지 않습니다.
+- 형식·근거·검증 규칙(`prompts/digest.md`)이 항상 우선합니다. 마이 스타일은 무엇을 강조하고 어떻게 풀지를 정합니다.
+- 논문에 없는 풀이·직관·예시는 카드의 **AI 해설**(`aiNote`) 칸에만 들어가고, 앱에서는 [AI 해설], Obsidian 요약 노트에서는 `[!tip] AI 해설` 박스로 구분됩니다. 근거 문장이 붙는 claim과 섞이지 않습니다.
+- AI 해설의 `$…$`(한 줄 안), `$$…$$`(블록) 수식은 앱에서 KaTeX로, Obsidian에서는 Obsidian 자체 렌더러로 보입니다.
+
 ### 직접 실행하는 명령
 
 ```bash
@@ -159,7 +168,7 @@ npm run extract -- <citekey|itemKey>
 ## 저작권과 커밋되지 않는 것
 
 - 여러분이 만든 산출물(`digests/` 등 `outputDir`의 `source.json`·`digest.json`·그림 이미지(`figures/*.png`)·검색 결과)에는 논문 원문 텍스트가 들어 있으므로 **git에 커밋되지 않습니다**(`.gitignore`). 공유하기 전에 각 논문의 라이선스를 확인하세요.
-- `paper-reader.config.json`(API 키), `data/`(앱 설정·Zotero 허용 키), `.venv/`도 커밋되지 않습니다.
+- `paper-reader.config.json`(API 키), `data/`(앱 설정·Zotero 허용 키·마이 스타일), `.venv/`도 커밋되지 않습니다. `data/my-style.md.example`만 예외로 올라갑니다.
 - 저장소에 포함된 예제는 CC BY 논문만 사용하며, 출처를 표시합니다.
 
 ## 개발
@@ -180,3 +189,4 @@ npm run test:py   # Python 추출기 테스트 (pytest)
 [MIT](LICENSE)
 
 서드파티: PDF 보기에 [PDF.js](https://github.com/mozilla/pdf.js) 6.5.438(Apache-2.0, Mozilla)을 `src/reader/public/vendor/pdfjs/`에 포함합니다. 라이선스는 같은 폴더의 `LICENSE`를 참고하세요.
+수식 표시에 [KaTeX](https://github.com/KaTeX/KaTeX) 0.19.1(MIT)을 `src/reader/public/vendor/katex/`에 포함합니다(`npm run vendor:katex`, 버전·sha512 고정). 라이선스는 같은 폴더의 `LICENSE`를 참고하세요.

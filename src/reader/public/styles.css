@@ -546,3 +546,8 @@ a.row-title:hover { color: var(--accent); text-decoration: underline; }
 .my-style-status { margin: .5rem 0 .7rem; font-size: .85rem; }
 .my-style-actions { display: flex; gap: .5rem; align-items: center; }
 .my-style-actions .spacer { flex: 1; }
+
+/* ---- math in AI 해설 (KaTeX) ---- */
+.ai-note .math { white-space: normal; }
+.ai-note .math-display { display: block; margin: .5rem 0; overflow-x: auto; overflow-y: hidden; }
+.ai-note .katex-display { margin: 0; }

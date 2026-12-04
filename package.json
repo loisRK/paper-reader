@@ -13,6 +13,7 @@
     "extract": "node src/digest/extract-cli.mjs",
     "check": "node src/digest/check-cli.mjs",
     "reader": "node src/reader/server.mjs",
-    "vendor:pdfjs": "node scripts/vendor-pdfjs.mjs"
+    "vendor:pdfjs": "node scripts/vendor-pdfjs.mjs",
+    "vendor:katex": "node scripts/vendor-katex.mjs"
   }
 }

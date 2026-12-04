@@ -1,6 +1,7 @@
 paper-reader.config.json
 digests/
-data/
+data/*
+!data/my-style.md.example
 .venv/
 node_modules/
 __pycache__/
