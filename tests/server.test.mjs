@@ -1097,3 +1097,26 @@ test('obsidian API: settings validation, note list, export to the vault (never o
   // an agent PUT keeps the obsidian settings
   assert.equal(JSON.parse(await fs.readFile(path.join(dataDir, 'settings.json'), 'utf8')).obsidian.vault, vault);
 });
+
+test('마이 스타일 API: template until saved, PUT saves, next digest attempt gets my-style.md', async (t) => {
+  let seen = null;
+  const ctx = await digestServer(t, { runs: [async (w) => {
+    seen = await fs.readFile(path.join(w, 'my-style.md'), 'utf8').catch(() => null);
+    await fs.writeFile(path.join(w, 'digest.json'), JSON.stringify(goodDigest('d1')));
+    return { code: 0 };
+  }] });
+  const put = (body, headers = { 'content-type': 'application/json' }) => fetch(`${ctx.b}/api/my-style`, { method: 'PUT', headers, body: JSON.stringify(body) });
+  const first = await (await fetch(`${ctx.b}/api/my-style`)).json();
+  assert.equal(first.active, false);
+  assert.equal(first.text, first.template);
+  assert.equal((await put({ text: 'x' }, { 'content-type': 'text/plain' })).status, 415);
+  assert.equal((await put({ text: 5 })).status, 400);
+  assert.equal((await fetch(`${ctx.b}/api/my-style`, { method: 'DELETE' })).status, 405);
+  const saved = await put({ text: '# 마이 스타일\n<!-- 메모 -->\n- 수식은 AI 해설에 단계별로 풀어 준다.' });
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).active, true);
+  assert.equal((await (await fetch(`${ctx.b}/api/my-style`)).json()).text, '# 마이 스타일\n<!-- 메모 -->\n- 수식은 AI 해설에 단계별로 풀어 준다.');
+  assert.equal((await ctx.jpost('/api/papers/d1/digest')).status, 202);
+  assert.equal((await ctx.settle('d1')).state, 'done');
+  assert.equal(seen, '# 마이 스타일\n\n- 수식은 AI 해설에 단계별로 풀어 준다.\n');
+});

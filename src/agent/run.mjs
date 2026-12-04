@@ -58,13 +58,15 @@ async function freshWorkdir(fill) {
 }
 
 /** Writes only the allowed files into a fresh temp dir. `source` is the path of source.json; the AI gets paper.txt/figures.txt, never source.json. */
-export function prepareWorkdir({ source, digestRules, previousDigest }) {
+/** `myStyle`: the user's preferences (effectiveMyStyle); written as my-style.md only when non-empty. */
+export function prepareWorkdir({ source, digestRules, previousDigest, myStyle }) {
   return freshWorkdir(async (dir) => {
     const parsed = JSON.parse(await fsp.readFile(source, 'utf8'));
     await fsp.writeFile(path.join(dir, 'paper.txt'), paperText(parsed));
     await fsp.writeFile(path.join(dir, 'figures.txt'), figuresText(parsed));
     await fsp.copyFile(digestRules, path.join(dir, 'digest.md'));
     if (previousDigest) await fsp.copyFile(previousDigest, path.join(dir, 'digest.json'));
+    if (typeof myStyle === 'string' && myStyle.trim()) await fsp.writeFile(path.join(dir, 'my-style.md'), `${myStyle.trim()}\n`);
     await fsp.writeFile(path.join(dir, 'TASK.md'), taskMd(parsed.id, Array.isArray(parsed.pages) ? parsed.pages.length : 0));
   });
 }

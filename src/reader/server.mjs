@@ -13,6 +13,7 @@ import { configuredModel } from '../agent/models.mjs';
 import { claudeProfiles, profileView, lastModelKey } from '../agent/accounts.mjs';
 import { detectAgents as defaultDetectAgents } from '../agent/detect.mjs';
 import { createDigestJobs } from '../agent/digest-job.mjs';
+import { readMyStyle, writeMyStyle, effectiveMyStyle, MyStyleError, DEFAULT_MY_STYLE } from '../agent/my-style.mjs';
 import { readNotes } from '../notes/store.mjs';
 import {
   buildPaperNote, buildSummaryNote, noteNames, PAPER_OWNED_KEYS, SUMMARY_OWNED_KEYS,
@@ -203,6 +204,7 @@ export function createServer(cfg, deps = {}) {
         return { agent: 'claude', profile: selected.label, configDir: selected.dir };
       },
       recordModel: async ({ agent, profile, model }) => { if (dataDir) await recordLastModel(dataDir, lastModelKey(agent, profile), model); },
+      readMyStyle: async () => (dataDir ? effectiveMyStyle(await readMyStyle(dataDir)) : ''),
     },
   });
   // Obsidian: errors from src/obsidian carry { status, message } without the vault's absolute path.
@@ -313,6 +315,26 @@ export function createServer(cfg, deps = {}) {
       }
       await writeSettings(dataDir, { agent: body.agent, ...(agentProfile ? { agentProfile } : {}) });
       return sendJson(res, 200, { agents: await withModels(agents), selected: body.agent });
+    }
+
+    // 마이 스타일: { text } — the whole my-style.md. `active` says whether anything outside comments reaches the AI.
+    if (parts[1] === 'my-style' && parts.length === 2) {
+      if (!dataDir) throw new HttpError(500, '데이터 폴더가 설정되지 않았습니다.');
+      let text;
+      if (method === 'PUT') {
+        const body = await readBody(req);
+        try {
+          text = await writeMyStyle(dataDir, body?.text);
+        } catch (err) {
+          if (err instanceof MyStyleError) throw new HttpError(400, err.message);
+          throw new HttpError(500, '마이 스타일을 저장하지 못했습니다.');
+        }
+      } else if (method === 'GET') {
+        text = await readMyStyle(dataDir);
+      } else {
+        throw new HttpError(405, '허용되지 않는 메서드입니다.');
+      }
+      return sendJson(res, 200, { text, active: effectiveMyStyle(text) !== '', template: DEFAULT_MY_STYLE });
     }
 
     if (parts[1] === 'obsidian' && parts.length === 3 && parts[2] === 'settings') {

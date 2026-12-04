@@ -10,6 +10,8 @@ const MIN_CARDS_SHORT = 8;
 const SHORT_PAPER_PAGES = 6;
 const CLAIM_MAX = 100;
 const EXPLAIN_MIN_SENTENCES = 2;
+// aiNote: the one place for the model's own explanation (prompts/digest.md 5절); shown apart as [AI 해설].
+export const AI_NOTE_MAX = 3000;
 // Keywords become Obsidian wiki links ([[term]]) in the summary note (prompts/digest.md 9절).
 const KEYWORDS_MIN = 3;
 const KEYWORDS_MAX = 6;
@@ -155,8 +157,13 @@ export function validateDigest(digest, source, { requireKeywords = true } = {}) 
       tables.push({ title: str(t.title), columns: [...columns], rows: rows.map((r) => [...r]), evidence: ev, note: str(t.note) });
     }
 
+    const aiNote = str(c.aiNote).replace(/\r\n?/g, '\n').trim();
+    const noteLen = [...aiNote].length;
+    if (noteLen > AI_NOTE_MAX) problems.push(`${id}: aiNote가 깁니다(${noteLen}자) – ${AI_NOTE_MAX}자 이내로 줄이세요`);
+
     cards.push({
       id, section, question: str(c.question), answer: str(c.answer), explain: str(c.explain), bridge: str(c.bridge),
+      ...(aiNote ? { aiNote } : {}),
       items, bigNumbers, tables, figures,
     });
   });

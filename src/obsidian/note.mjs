@@ -299,6 +299,8 @@ export function buildSummaryNote({ source, digest, citekey, now, names = noteNam
       L.push(`### ${i + 1}. ${inline(c.question)}${section ? ` · ${section}` : ''}`);
       if (inline(c.answer)) L.push(para(c.answer));
       if (inline(c.explain)) L.push('', para(c.explain), '');
+      // AI 해설: the model's own explanation, kept apart in a callout; lists and $math$ stay as written.
+      if (inline(c.aiNote)) L.push('> [!tip] AI 해설 (논문에 없는 설명)', ...lines(c.aiNote).map((l) => `> ${l.replace(/^(\s*)#/, '$1\\#')}`.trimEnd()), '');
       for (const it of c.items ?? []) {
         const ev = known(sentences, it.evidence);
         L.push(`- ${inline(it.text)}${cite(ev)}`, ...quoteLines(sentences, ev, '  > '));

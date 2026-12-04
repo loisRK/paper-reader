@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { validateDigest, minCards, sentenceCount } from '../src/digest/validate.mjs';
+import { validateDigest, minCards, sentenceCount, AI_NOTE_MAX } from '../src/digest/validate.mjs';
 import { main } from '../src/digest/check-cli.mjs';
 import { fullDigest } from './fixtures/digest-fixture.mjs';
 
@@ -409,4 +409,16 @@ test('keywords: count, length, forbidden characters and case-insensitive duplica
   r = check(['AIOps', 'aiops', 'LLM  Agent', 'llm agent', 'benchmark']);
   assert.deepEqual(r.digest.keywords, ['AIOps', 'LLM Agent', 'benchmark']);
   assert.deepEqual(r.problems, ['keywords: 중복 제거 – aiops', 'keywords: 중복 제거 – llm agent']);
+});
+
+test('aiNote: kept trimmed when present, omitted when empty, too long is reported', () => {
+  const d = fullDigest({ paperId: 'paper1' });
+  d.cards[0].aiNote = '  식 $x_{t+1} = f(x_t)$ 풀이.\r\n\r\n1. 단계  ';
+  d.cards[1].aiNote = '   ';
+  const r = validateDigest(d, LONG);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.digest.cards[0].aiNote, '식 $x_{t+1} = f(x_t)$ 풀이.\n\n1. 단계');
+  assert.equal('aiNote' in r.digest.cards[1], false);
+  d.cards[0].aiNote = '가'.repeat(AI_NOTE_MAX + 1);
+  assert.deepEqual(validateDigest(d, LONG).problems, [`${d.cards[0].id}: aiNote가 깁니다(${AI_NOTE_MAX + 1}자) – ${AI_NOTE_MAX}자 이내로 줄이세요`]);
 });

@@ -63,6 +63,15 @@ test('prepareWorkdir creates exactly the allowed files; cleanup removes them', a
   assert.doesNotMatch(await fs.readFile(path.join(w2, 'TASK.md'), 'utf8'), /research-context/);
   await cleanupWorkdir(w2);
   await cleanupWorkdir(w2); // idempotent
+
+  // 마이 스타일: written only when it says something
+  const w3 = await prepareWorkdir({ source: path.join(d, 'source.json'), digestRules: path.join(d, 'digest.md'), myStyle: '  - 수식을 풀어 준다.\n' });
+  assert.equal(await fs.readFile(path.join(w3, 'my-style.md'), 'utf8'), '- 수식을 풀어 준다.\n');
+  assert.equal((await fs.stat(path.join(w3, 'my-style.md'))).mode & 0o777, 0o600);
+  await cleanupWorkdir(w3);
+  const w4 = await prepareWorkdir({ source: path.join(d, 'source.json'), digestRules: path.join(d, 'digest.md'), myStyle: '   ' });
+  assert.equal((await fs.readdir(w4)).includes('my-style.md'), false);
+  await cleanupWorkdir(w4);
   await fs.rm(d, { recursive: true });
 });
 

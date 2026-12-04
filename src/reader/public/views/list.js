@@ -265,6 +265,63 @@ function paperTable(items, rowFor) {
 // data: { papers: [...], searches: string[] }
 // actions: addFromZotero(key), deletePaper(id), refreshList(), toast(msg); digest: agents(), selectAgent(id),
 //   startDigest(id), digestJob(id) → job|null, cancelDigest(id), digestTracker { ids, track, untrack }. Returns dispose().
+export const MY_STYLE_HELP = '요약 카드를 만들 때 AI에게 덧붙일 내 취향입니다. 저장하면 다음 요약부터 Claude·Codex 모두에 반영됩니다. <!-- --> 주석 안의 글은 전달되지 않습니다. 논문에 없는 풀이는 카드의 [AI 해설] 칸에 따로 표시됩니다.';
+
+export const myStyleStatus = (active) => (active ? '적용 중: 다음 요약부터 이 지시가 함께 전달됩니다.' : '비어 있음: 주석 밖에 쓴 지시가 없어 기본 규칙만 씁니다.');
+
+/** Native <dialog> for editing my-style.md: loads on open, saves with PUT, closes on success. */
+function myStyleDialog(actions) {
+  const status = el('p', { class: 'my-style-status muted', 'aria-live': 'polite' });
+  const area = el('textarea', { class: 'my-style-text', id: 'my-style-text', rows: 18, spellcheck: 'false', 'aria-describedby': 'my-style-help' });
+  const save = el('button', { type: 'button', class: 'btn', text: '저장' });
+  const reset = el('button', { type: 'button', class: 'btn btn-quiet', text: '예시로 채우기' });
+  const close = el('button', { type: 'button', class: 'btn btn-quiet', text: '닫기' });
+  let template = '';
+  const dialog = el('dialog', { class: 'my-style-dialog', 'aria-labelledby': 'my-style-title' },
+    el('h2', { id: 'my-style-title', class: 'my-style-title', text: '마이 스타일' }),
+    el('p', { id: 'my-style-help', class: 'my-style-help muted', text: MY_STYLE_HELP }),
+    area,
+    status,
+    el('div', { class: 'my-style-actions' }, reset, el('span', { class: 'spacer' }), close, save),
+  );
+  close.addEventListener('click', () => dialog.close());
+  reset.addEventListener('click', () => { if (template) { area.value = template; area.focus(); } });
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    try {
+      const r = await actions.saveMyStyle(area.value);
+      status.textContent = myStyleStatus(r.active);
+      actions.toast(r.active ? '마이 스타일을 저장했습니다. 다음 요약부터 반영됩니다.' : '저장했습니다. 주석 밖에 쓴 지시가 없어 기본 규칙만 씁니다.');
+      dialog.close();
+    } catch (err) {
+      status.textContent = `저장하지 못했습니다: ${err.message}`;
+    } finally {
+      save.disabled = false;
+    }
+  });
+  return {
+    dialog,
+    async open() {
+      area.value = '';
+      area.disabled = true;
+      save.disabled = true;
+      status.textContent = '불러오는 중…';
+      if (!dialog.open) dialog.showModal();
+      try {
+        const r = await actions.myStyle();
+        template = r.template ?? '';
+        area.value = r.text ?? '';
+        status.textContent = myStyleStatus(r.active);
+        area.disabled = false;
+        save.disabled = false;
+        area.focus();
+      } catch (err) {
+        status.textContent = `불러오지 못했습니다: ${err.message}`;
+      }
+    },
+  };
+}
+
 export function render(container, data, actions) {
   clear(container);
   const papers = data.papers ?? [];
@@ -356,6 +413,7 @@ export function render(container, data, actions) {
     return row;
   };
 
+  const myStyle = myStyleDialog(actions);
   document.body.classList.add('home-mode');
   const sidebar = el('aside', { class: 'home-side', 'aria-label': '설정' },
     el('h1', { class: 'side-title', tabindex: -1, text: 'Paper Reader' }),
@@ -374,6 +432,10 @@ export function render(container, data, actions) {
     el('div', { class: 'main-head' },
       el('h2', { id: 'h-papers', class: 'main-title', text: '논문' }),
       el('span', { class: 'main-count', text: `${papers.length}편` }),
+      actions.myStyle ? el('button', {
+        type: 'button', class: 'btn btn-quiet my-style-btn', text: '마이 스타일', 'aria-haspopup': 'dialog',
+        onclick: () => myStyle.open(),
+      }) : null,
     ),
     papers.length
       ? paperTable(papers, rowFor)
@@ -382,7 +444,7 @@ export function render(container, data, actions) {
         el('p', { class: 'muted', text: '왼쪽 "Zotero에서 추가"에 Zotero 항목의 citekey나 링크를 넣어 PDF를 추출한 뒤 요약을 만드세요.' }),
       ),
   );
-  container.append(el('div', { class: 'home' }, sidebar, main));
+  container.append(el('div', { class: 'home' }, sidebar, main), myStyle.dialog);
 
   for (const id of tracker?.ids() ?? []) watch(id);
 

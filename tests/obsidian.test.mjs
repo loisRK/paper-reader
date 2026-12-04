@@ -652,3 +652,10 @@ test('quotes repair a word the extractor split at a line-end hyphen (AIOP- / SLA
   assert.ok(hl(['p2-s31']).includes('\n> Next one.\n'));
   assert.ok(hl(['p2-s28']).includes('\n> Earlier sentence.\n'));
 });
+
+test('summary note: aiNote goes in a separate AI 해설 callout, headings and %% neutralized', () => {
+  const d = structuredClone(digest);
+  d.cards[0].aiNote = '식 $a=b$ 풀이.\n\n# 제목 아님\n1. 단계 %% 끝';
+  const md = buildSummaryNote({ source, digest: d, citekey: source.id, now: NOW });
+  assert.match(md, /> \[!tip\] AI 해설 \(논문에 없는 설명\)\n> 식 \$a=b\$ 풀이\.\n>\n> \\# 제목 아님\n> 1\. 단계 % % 끝\n/);
+});

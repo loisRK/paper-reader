@@ -67,6 +67,9 @@ const actions = {
   // "Zotero에서 추가": throws Error(server message); the list view shows it in the toast.
   addFromZotero: (key) => api('/api/library/zotero', sendJson('POST', { key })),
   deletePaper: (id) => api(`/api/papers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  // 마이 스타일 → { text, active, template }
+  myStyle: () => api('/api/my-style'),
+  saveMyStyle: (text) => api('/api/my-style', sendJson('PUT', { text })),
   refreshList: () => route(),
   async saveProgress(id, progress) {
     try {

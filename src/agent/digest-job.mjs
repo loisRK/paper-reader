@@ -76,6 +76,7 @@ export function redactPaths(text) {
  * deps:
  *  selectAgent() => Promise<id | { agent, profile?, configDir? } | null>   (configDir stays out of job state)
  *  recordModel({ agent, profile?, model }) => Promise  (the model a run reported; failures are ignored)
+ *  readMyStyle() => Promise<string>  (the user's 마이 스타일 as the AI should see it; '' for none)
  *  runAgent, prepareWorkdir, cleanupWorkdir, buildPrompt, rulesFile, examplesDir, timeoutMs  (overridable)
  */
 export function createDigestJobs({ cfg, deps = {} }) {
@@ -89,6 +90,7 @@ export function createDigestJobs({ cfg, deps = {} }) {
     examplesDir,
     timeoutMs,
     recordModel = async () => {},
+    readMyStyle = async () => '',
     shutdownWaitMs = 10_000,
   } = deps;
   const out = cfg.outputDir;
@@ -155,7 +157,10 @@ export function createDigestJobs({ cfg, deps = {} }) {
         const prevOut = prevDir ? path.join(prevDir, OUTPUT) : null;
         try {
           const prev = prevOut && (await fs.access(prevOut).then(() => true, () => false)) ? prevOut : null;
-          workdir = await prepareWorkdir({ source: sourceFile, digestRules: rulesFile, ...(prev ? { previousDigest: prev } : {}) });
+          // Read on every attempt: a 마이 스타일 saved meanwhile applies from the next attempt on.
+          let myStyle = '';
+          try { myStyle = await readMyStyle(); } catch { addLog(job, '마이 스타일을 읽지 못해 기본 규칙만으로 씁니다'); }
+          workdir = await prepareWorkdir({ source: sourceFile, digestRules: rulesFile, ...(prev ? { previousDigest: prev } : {}), ...(myStyle ? { myStyle } : {}) });
         } catch (err) {
           workdir = prevDir;
           const msg = firstLine(err);
