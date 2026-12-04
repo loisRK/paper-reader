@@ -18,6 +18,19 @@ export function resultDetails(p) {
     .map(([label, value]) => ({ label, value }));
 }
 
+// Pure: the toast after "paper-reader로 가져오기" (same request as the list's "Zotero에서 추가", keyed by DOI).
+export const importMessage = (r) => (r?.existing
+  ? `이미 paper-reader에 있는 논문입니다 (${r.id}).`
+  : `가져왔습니다 (${r?.id ?? ''}). 첫 화면 논문 목록에서 요약을 만들 수 있습니다.`);
+
+// Pure: why an import failed, with the likely next step when Zotero has no such item or PDF yet.
+export function importErrorMessage(err) {
+  const msg = String(err?.message ?? '가져오지 못했습니다.');
+  if (err?.status === 404) return `${msg} 먼저 [Zotero에 등록]을 누른 뒤 다시 시도하세요.`;
+  if (err?.status === 422) return `${msg} OA 논문이면 Zotero가 PDF를 받는 중일 수 있으니 잠시 뒤 다시 시도하세요.`;
+  return msg;
+}
+
 // Pure: page title of a results file.
 export const resultTitle = (s, name) => (s?.kind === 'codex-briefing' ? `논문 브리핑: ${s.query}` : s?.query ? `검색: ${s.query}` : name);
 
@@ -33,6 +46,21 @@ function paperCard(p, searchName, actions) {
       else btn.disabled = false;
     }
   });
+  // One click from a briefing to the reader: extracts the Zotero item found by this DOI (POST /api/library/zotero).
+  const imp = el('button', { type: 'button', class: 'btn btn-quiet', text: 'paper-reader로 가져오기' });
+  imp.addEventListener('click', async () => {
+    imp.disabled = true;
+    imp.textContent = '가져오는 중…';
+    try {
+      const r = await actions.addFromZotero(p.doi);
+      actions.toast(importMessage(r));
+      imp.replaceWith(el('a', { class: 'btn btn-quiet', href: '#/', text: '논문 목록에서 보기 →' }));
+    } catch (err) {
+      actions.toast(importErrorMessage(err));
+      imp.textContent = 'paper-reader로 가져오기';
+      imp.disabled = false;
+    }
+  });
   return el('li', { class: 'result' },
     el('div', { class: 'result-head' },
       el('span', { class: 'result-num', text: String(p.n) }),
@@ -45,11 +73,13 @@ function paperCard(p, searchName, actions) {
     el('div', { class: 'result-actions' },
       p.doi ? el('a', { href: `https://doi.org/${p.doi}`, target: '_blank', rel: 'noopener noreferrer', text: `DOI ${p.doi}` }) : null,
       p.doi ? btn : null,
+      p.doi && actions.addFromZotero ? imp : null,
     ),
+    p.doi && actions.addFromZotero ? el('p', { class: 'result-hint muted', text: 'Zotero에 등록한 뒤 PDF가 들어오면 [paper-reader로 가져오기]로 추출합니다.' }) : null,
   );
 }
 
-// data: { name, search } ; actions: { register(searchName, n) → Promise<boolean> }
+// data: { name, search } ; actions: { register(searchName, n) → Promise<boolean>, addFromZotero(key), toast(msg) }
 export function render(container, data, actions) {
   clear(container);
   const s = data.search ?? {};
